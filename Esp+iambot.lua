@@ -20,9 +20,9 @@ local BG     = Color3.fromRGB(28, 24, 36)
 local ROW    = Color3.fromRGB(44, 38, 56)
 local OFF    = Color3.fromRGB(80, 74, 96)
 local WHITE  = Color3.new(1, 1, 1)
-local MENU_W, MENU_H = (MOBILE and 285 or 270), (MOBILE and 340 or 405)
-local FIRE_DELAY = 0.1
-local AIM_DOT    = 0.992
+local MENU_W, MENU_H = (MOBILE and 285 or 270), (MOBILE and 345 or 410)
+local FIRE_DELAY = 0.08
+local AIM_DOT    = 0.990
 local TELE_BACK_DIST = 4
 
 local S = {
@@ -52,15 +52,16 @@ local function isPointer(i)
     return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch
 end
 local function isMove(i)
-    return i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch
+    return i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType.Touch
 end
 
 local function guiRoots()
     local list = {}
+    local pgui = LP:FindFirstChildOfClass("PlayerGui") or LP:WaitForChild("PlayerGui", 5)
+    if pgui then list[#list + 1] = pgui end
     local ok, hui = pcall(function() return gethui and gethui() end)
     if ok and hui then list[#list + 1] = hui end
     list[#list + 1] = CoreGui
-    list[#list + 1] = LP:WaitForChild("PlayerGui")
     return list
 end
 
@@ -70,13 +71,16 @@ for _, r in ipairs(guiRoots()) do
 end
 
 local Gui = make("ScreenGui", {
-    Name = "MoeHeHe", ResetOnSpawn = false, IgnoreGuiInset = true,
+    Name = "MoeHeHe",
+    ResetOnSpawn = false,
+    IgnoreGuiInset = true,
+    DisplayOrder = 999999,
     ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 }, nil)
 pcall(function() if syn and syn.protect_gui then syn.protect_gui(Gui) end end)
 for _, r in ipairs(guiRoots()) do
-    pcall(function() Gui.Parent = r end)
-    if Gui.Parent == r then break end
+    local ok = pcall(function() Gui.Parent = r end)
+    if ok and Gui.Parent == r then break end
 end
 
 local function makeDraggable(handle, target, onClick)
@@ -128,7 +132,6 @@ local function makeDraggable(handle, target, onClick)
     end))
 end
 
--- Kiểm tra chuẩn xác đồng đội vs địch
 local function isTeammate(plr)
     if not plr or plr == LP then return true end
     if LP.Team ~= nil and plr.Team ~= nil then
@@ -137,7 +140,6 @@ local function isTeammate(plr)
     if LP.TeamColor and plr.TeamColor and LP.TeamColor == plr.TeamColor and tostring(plr.TeamColor) ~= "Medium stone grey" then
         return true
     end
-    -- Fallback nếu game không dùng Team service nhưng có Team attribute trên character/player
     local myTeamAttr = LP:GetAttribute("Team") or (LP.Character and LP.Character:GetAttribute("Team"))
     local theirTeamAttr = plr:GetAttribute("Team") or (plr.Character and plr.Character:GetAttribute("Team"))
     if myTeamAttr ~= nil and theirTeamAttr ~= nil then
@@ -165,13 +167,18 @@ local function getRootPart(char)
     return nil
 end
 
-local function getAimPart(char)
+local function getHeadPart(char)
     if not char then return nil end
     local head = char:FindFirstChild("Head")
     if head and head:IsA("BasePart") then
         return head
     end
-    return getRootPart(char)
+    return nil
+end
+
+local function getAimPart(char)
+    if not char then return nil end
+    return getHeadPart(char) or getRootPart(char)
 end
 
 local function isAlive(char)
@@ -198,8 +205,8 @@ local esp = {}
 local function removeESP(plr)
     local e = esp[plr]
     if e then
-        pcall(function() e.hl:Destroy() end)
-        pcall(function() e.bb:Destroy() end)
+        pcall(function() if e.hl then e.hl:Destroy() end end)
+        pcall(function() if e.bb then e.bb:Destroy() end end)
         esp[plr] = nil
     end
 end
@@ -215,12 +222,15 @@ local function createESP(plr)
         FillTransparency = 0.65,
         OutlineTransparency = 0.05,
         DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+        Enabled = S.ESPHighlight,
     }, espFolder)
 
     local bb = make("BillboardGui", {
         Size = UDim2.fromOffset(170, 48),
         StudsOffset = Vector3.new(0, 3.2, 0),
         AlwaysOnTop = true,
+        MaxDistance = 10000,
+        Active = false,
     }, espFolder)
 
     local nameLabel = make("TextLabel", {
@@ -230,7 +240,7 @@ local function createESP(plr)
         Font = Enum.Font.GothamBold,
         TextSize = MOBILE and 12 or 13,
         TextColor3 = WHITE,
-        TextStrokeTransparency = 0.25,
+        TextStrokeTransparency = 0.2,
     }, bb)
 
     local infoLabel = make("TextLabel", {
@@ -239,8 +249,8 @@ local function createESP(plr)
         BackgroundTransparency = 1,
         Font = Enum.Font.Gotham,
         TextSize = MOBILE and 11 or 12,
-        TextColor3 = Color3.fromRGB(225, 225, 235),
-        TextStrokeTransparency = 0.25,
+        TextColor3 = Color3.fromRGB(235, 235, 245),
+        TextStrokeTransparency = 0.2,
     }, bb)
 
     local barBg = make("Frame", {
@@ -282,10 +292,15 @@ local function updateESP()
         return
     end
 
+    if not Gui.Parent then
+        for _, r in ipairs(guiRoots()) do
+            if pcall(function() Gui.Parent = r end) and Gui.Parent == r then break end
+        end
+    end
+
     local myChar = LP.Character
     local myRoot = getRootPart(myChar)
 
-    -- Xóa ngay mọi ESP không còn là địch hợp lệ
     for plr in pairs(esp) do
         local c = plr.Character
         if not plr.Parent or not isEnemy(plr) or not isAlive(c) then
@@ -297,16 +312,18 @@ local function updateESP()
         if isEnemy(plr) then
             local char = plr.Character
             local hum  = char and char:FindFirstChildOfClass("Humanoid")
-            local anchor = getAimPart(char) or getRootPart(char)
+            local anchor = getRootPart(char) or getAimPart(char)
             if char and anchor and isAlive(char) then
                 local e = esp[plr] or createESP(plr)
                 local color = teamColor(plr)
 
+                if e.hl.Parent ~= espFolder then e.hl.Parent = espFolder end
                 e.hl.Enabled = S.ESPHighlight
                 e.hl.Adornee = S.ESPHighlight and char or nil
                 e.hl.FillColor = color
                 e.hl.OutlineColor = color
 
+                if e.bb.Parent ~= espFolder then e.bb.Parent = espFolder end
                 e.bb.Enabled = true
                 e.bb.Adornee = anchor
                 e.nameLabel.TextColor3 = color
@@ -336,13 +353,16 @@ local function setESP(on)
     S.ESP = on
     if not on then
         clearAllESP()
+    else
+        pcall(updateESP)
     end
 end
 
 track(Players.PlayerRemoving:Connect(removeESP))
-track(RunService.RenderStepped:Connect(updateESP))
+track(RunService.RenderStepped:Connect(function()
+    pcall(updateESP)
+end))
 
--- Vòng FOV cố định chính giữa màn hình
 local fov = make("Frame", {
     AnchorPoint = Vector2.new(0.5, 0.5),
     Position = UDim2.fromScale(0.5, 0.5),
@@ -364,7 +384,6 @@ local function isVisible(part, char)
     local hit = Workspace:Raycast(origin, dir, params)
     if hit == nil then return true end
     if char and hit:IsDescendantOf(char) then return true end
-    -- Bỏ qua part trong suốt hoặc non-collidable (kính, hiệu ứng, hitbox ảo)
     if hit:IsA("BasePart") and (not hit.CanCollide or hit.Transparency >= 0.7) then
         return true
     end
@@ -384,7 +403,6 @@ local function getTarget(center)
                     if onScreen and pos.Z > 0 then
                         local screenDist = (Vector2.new(pos.X, pos.Y) - center).Magnitude
                         if screenDist <= S.FOV and isVisible(part, char) then
-                            -- Ưu tiên mục tiêu gần tâm FOV hơn, nếu bằng nhau thì ưu tiên gần hơn
                             local score = screenDist + pos.Z * 0.05
                             if score < bestScore then
                                 bestScore = score
@@ -410,7 +428,6 @@ local function fire()
     end
 end
 
--- Tele ra sau lưng địch gần nhất
 local function teleportBehindEnemy()
     local myChar = LP.Character
     local myRoot = getRootPart(myChar)
@@ -437,7 +454,6 @@ local function teleportBehindEnemy()
 
     if not bestRoot then return false end
 
-    -- Phía sau lưng địch theo hướng nhìn hiện tại của địch
     local backPos = bestRoot.Position - (bestRoot.CFrame.LookVector * TELE_BACK_DIST) + Vector3.new(0, 0.5, 0)
     local lookAtEnemy = CFrame.lookAt(backPos, Vector3.new(bestRoot.Position.X, backPos.Y, bestRoot.Position.Z))
 
@@ -452,7 +468,7 @@ local function teleportBehindEnemy()
     return true
 end
 
-RunService:BindToRenderStep("MoeAim", Enum.RenderPriority.Last.Value - 1, function()
+local function applyAimStep()
     Camera = Workspace.CurrentCamera
     if not Camera then return end
 
@@ -470,7 +486,7 @@ RunService:BindToRenderStep("MoeAim", Enum.RenderPriority.Last.Value - 1, functi
     local targetPos = aimPart.Position
     local lockedCFrame = CFrame.lookAt(origin, targetPos)
 
-    if S.Strength >= 0.99 then
+    if S.Strength >= 0.95 then
         Camera.CFrame = lockedCFrame
     else
         Camera.CFrame = Camera.CFrame:Lerp(lockedCFrame, S.Strength)
@@ -484,6 +500,10 @@ RunService:BindToRenderStep("MoeAim", Enum.RenderPriority.Last.Value - 1, functi
             fire()
         end
     end
+end
+
+RunService:BindToRenderStep("MoeAim", Enum.RenderPriority.Last.Value - 1, function()
+    pcall(applyAimStep)
 end)
 
 track(UIS.InputBegan:Connect(function(input, gameProcessed)
@@ -591,10 +611,10 @@ local function addSlider(text, min, max, default, fmt, callback)
     }, Content)
     corner(holder, UDim.new(0, 8))
     local label = make("TextLabel", {
-                        Size = UDim2.new(1, -20, 0, 20), Position = UDim2.fromOffset(10, 3),
-            BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left,
-            Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = WHITE,
-        }, holder)
+        Size = UDim2.new(1, -20, 0, 20), Position = UDim2.fromOffset(10, 3),
+        BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left,
+        Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = WHITE,
+    }, holder)
     local bar = make("Frame", {
         Size = UDim2.new(1, -20, 0, 8), Position = UDim2.new(0, 10, 1, -16), BackgroundColor3 = OFF,
     }, holder)
@@ -629,18 +649,34 @@ addToggle("Bật ESP Địch", false, setESP)
 addToggle("Khung Highlight", true, function(v) S.ESPHighlight = v end)
 addToggle("Màu theo team địch", true, function(v) S.ESPTeam = v end)
 
-addSection("Aimbot (ghim đầu địch)")
+addSection("Aimbot (ghim chặt đầu địch)")
 addToggle("Bật Aimbot", false, function(v) S.Aimbot = v end)
 addToggle("Tự bắn", false, function(v) S.AutoFire = v end)
 addToggle("Team Check (bỏ đồng đội)", true, function(v) S.TeamCheck = v end)
 addToggle("Wall Check", false, function(v) S.WallCheck = v end)
 addSlider("FOV", 30, 500, S.FOV, function(v) return ("%d px"):format(v) end,
     function(v) S.FOV = math.floor(v) end)
-addSlider("Lực aim (1.00 = khóa chặt)", 0.05, 1, S.Strength, function(v) return ("%.2f"):format(v) end,
+addSlider("Lực aim (1.00 = ghim chặt)", 0.05, 1, S.Strength, function(v) return ("%.2f"):format(v) end,
     function(v) S.Strength = v end)
 
 addSection("Dịch chuyển")
 addButton("Tele ra sau địch [Phím T]", function()
+    teleportBehindEnemy()
+end)
+
+local TeleQuickBtn = make("TextButton", {
+    Size = UDim2.fromOffset(MOBILE and 68 or 60, MOBILE and 42 or 34),
+    Position = UDim2.new(1, -90, 0.5, 40),
+    BackgroundColor3 = Color3.fromRGB(165, 55, 130),
+    Text = "TELE",
+    Font = Enum.Font.GothamBold,
+    TextSize = MOBILE and 13 or 12,
+    TextColor3 = WHITE,
+    AutoButtonColor = true,
+}, Gui)
+corner(TeleQuickBtn, UDim.new(0, 10))
+make("UIStroke", { Color = WHITE, Thickness = 1.5, Transparency = 0.25 }, TeleQuickBtn)
+makeDraggable(TeleQuickBtn, TeleQuickBtn, function()
     teleportBehindEnemy()
 end)
 
@@ -684,4 +720,4 @@ end
 CloseBtn.Activated:Connect(destroyAll)
 env.MoeCleanup = destroyAll
 
-print("[MoeHeHe] v3 loaded, parent = " .. tostring(Gui.Parent))
+print("[MoeHeHe] v4 loaded, parent = " .. tostring(Gui.Parent))
