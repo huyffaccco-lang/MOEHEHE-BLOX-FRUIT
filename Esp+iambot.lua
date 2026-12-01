@@ -20,20 +20,21 @@ local BG     = Color3.fromRGB(28, 24, 36)
 local ROW    = Color3.fromRGB(44, 38, 56)
 local OFF    = Color3.fromRGB(80, 74, 96)
 local WHITE  = Color3.new(1, 1, 1)
-local MENU_W, MENU_H = (MOBILE and 280 or 260), (MOBILE and 290 or 330)
+local MENU_W, MENU_H = (MOBILE and 280 or 265), (MOBILE and 310 or 355)
 local FIRE_DELAY = 0.1
 local AIM_DOT    = 0.996
 local LOCK_SNAP_THRESHOLD = 0.85
 
 local S = {
-    ESP       = false,
-    ESPTeam   = true,
-    Aimbot    = false,
-    AutoFire  = true,
-    TeamCheck = true,
-    WallCheck = true,
-    FOV       = 150,
-    Strength  = 1,
+    ESP          = false,
+    ESPHighlight = true,
+    ESPTeam      = true,
+    Aimbot       = false,
+    AutoFire     = true,
+    TeamCheck    = true,
+    WallCheck    = true,
+    FOV          = 150,
+    Strength     = 1,
 }
 
 local conns = {}
@@ -51,7 +52,7 @@ local function isPointer(i)
     return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch
 end
 local function isMove(i)
-    return i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType.Touch
+    return i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch
 end
 
 local function guiRoots()
@@ -79,44 +80,63 @@ for _, r in ipairs(guiRoots()) do
 end
 
 local function makeDraggable(handle, target, onClick)
-    local dragging, moved, d0, p0 = false, false, nil, nil
+    handle.Active = true
+    target.Active = true
+    local dragging = false
+    local moved = false
+    local startInputPos = Vector2.zero
+    local startTargetPos = target.Position
+
     track(handle.InputBegan:Connect(function(input)
         if isPointer(input) then
-            dragging, moved = true, false
-            d0, p0 = input.Position, target.Position
-            local c; c = input.Changed:Connect(function()
+            dragging = true
+            moved = false
+            startInputPos = Vector2.new(input.Position.X, input.Position.Y)
+            startTargetPos = target.Position
+
+            local endedConn
+            endedConn = input.Changed:Connect(function()
                 if input.UserInputState == Enum.UserInputState.End then
-                    c:Disconnect()
+                    if endedConn then endedConn:Disconnect() end
+                    local wasMoved = moved
                     dragging = false
-                    if not moved and onClick then onClick() end
+                    moved = false
+                    if not wasMoved and onClick then
+                        onClick()
+                    end
                 end
             end)
         end
     end))
+
     track(UIS.InputChanged:Connect(function(input)
         if dragging and isMove(input) then
-            local d = input.Position - d0
-            if d.Magnitude > 6 then moved = true end
+            local curPos = Vector2.new(input.Position.X, input.Position.Y)
+            local delta = curPos - startInputPos
+            if delta.Magnitude > 5 then
+                moved = true
+            end
             if moved then
-                target.Position = UDim2.new(p0.X.Scale, p0.X.Offset + d.X, p0.Y.Scale, p0.Y.Offset + d.Y)
+                target.Position = UDim2.new(
+                    startTargetPos.X.Scale,
+                    startTargetPos.X.Offset + delta.X,
+                    startTargetPos.Y.Scale,
+                    startTargetPos.Y.Offset + delta.Y
+                )
             end
         end
     end))
 end
 
--- Trả về true nếu plr là địch (hoặc bỏ qua check team khi TeamCheck = false)
 local function isEnemy(plr)
     if not plr or plr == LP then return false end
     if not S.TeamCheck then return true end
-    -- Nếu cả hai đều có Team và cùng Team -> đồng đội -> loại bỏ
     if LP.Team ~= nil and plr.Team ~= nil then
         return plr.Team ~= LP.Team
     end
-    -- Nếu dùng TeamColor thay vì Team instance
     if LP.TeamColor and plr.TeamColor and LP.TeamColor ~= plr.TeamColor then
         return true
     end
-    -- Nếu không có Team gán rõ ràng, coi là địch để không bỏ sót target
     return plr.Team == nil or plr.Team ~= LP.Team
 end
 
@@ -127,6 +147,15 @@ local function getHeadPart(char)
         return head
     end
     return nil
+end
+
+local function hpColor(ratio)
+    ratio = math.clamp(ratio, 0, 1)
+    if ratio > 0.5 then
+        return Color3.fromRGB(80, 220, 120):Lerp(Color3.fromRGB(255, 210, 60), (1 - ratio) * 2)
+    else
+        return Color3.fromRGB(255, 210, 60):Lerp(Color3.fromRGB(255, 65, 85), (0.5 - ratio) * 2)
+    end
 end
 
 local espFolder = make("Folder", { Name = "ESP" }, Gui)
@@ -143,17 +172,60 @@ end
 
 local function createESP(plr)
     local hl = make("Highlight", {
-        FillTransparency = 0.6, OutlineTransparency = 0,
+        FillTransparency = 0.65,
+        OutlineTransparency = 0.1,
         DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
     }, espFolder)
+
     local bb = make("BillboardGui", {
-        Size = UDim2.fromOffset(160, 36), StudsOffset = Vector3.new(0, 3, 0), AlwaysOnTop = true,
+        Size = UDim2.fromOffset(170, 48),
+        StudsOffset = Vector3.new(0, 3.2, 0),
+        AlwaysOnTop = true,
     }, espFolder)
-    local label = make("TextLabel", {
-        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Font = Enum.Font.GothamBold,
-        TextSize = MOBILE and 12 or 13, TextColor3 = WHITE, TextStrokeTransparency = 0.3,
+
+    local nameLabel = make("TextLabel", {
+        Size = UDim2.new(1, 0, 0, 16),
+        Position = UDim2.fromOffset(0, 0),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        TextSize = MOBILE and 12 or 13,
+        TextColor3 = WHITE,
+        TextStrokeTransparency = 0.25,
     }, bb)
-    esp[plr] = { hl = hl, bb = bb, label = label }
+
+    local infoLabel = make("TextLabel", {
+        Size = UDim2.new(1, 0, 0, 14),
+        Position = UDim2.fromOffset(0, 16),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham,
+        TextSize = MOBILE and 11 or 12,
+        TextColor3 = Color3.fromRGB(225, 225, 235),
+        TextStrokeTransparency = 0.25,
+    }, bb)
+
+    local barBg = make("Frame", {
+        Size = UDim2.new(0.75, 0, 0, 6),
+        Position = UDim2.new(0.125, 0, 0, 33),
+        BackgroundColor3 = Color3.fromRGB(20, 20, 28),
+        BorderSizePixel = 0,
+    }, bb)
+    corner(barBg, UDim.new(1, 0))
+    make("UIStroke", { Color = Color3.fromRGB(0, 0, 0), Thickness = 1, Transparency = 0.3 }, barBg)
+
+    local barFill = make("Frame", {
+        Size = UDim2.fromScale(1, 1),
+        BackgroundColor3 = Color3.fromRGB(80, 220, 120),
+        BorderSizePixel = 0,
+    }, barBg)
+    corner(barFill, UDim.new(1, 0))
+
+    esp[plr] = {
+        hl = hl,
+        bb = bb,
+        nameLabel = nameLabel,
+        infoLabel = infoLabel,
+        barFill = barFill,
+    }
     return esp[plr]
 end
 
@@ -169,7 +241,6 @@ local function updateESP()
     local myChar = LP.Character
     local myRoot = myChar and (myChar:FindFirstChild("HumanoidRootPart") or myChar.PrimaryPart)
 
-    -- Dọn dẹp những player không còn là địch
     for plr in pairs(esp) do
         if not isEnemy(plr) then
             removeESP(plr)
@@ -184,13 +255,27 @@ local function updateESP()
             if char and head and (hum == nil or hum.Health > 0) then
                 local e = esp[plr] or createESP(plr)
                 local color = teamColor(plr)
+
+                e.hl.Enabled = S.ESPHighlight
                 e.hl.Adornee = char
-                e.hl.FillColor, e.hl.OutlineColor = color, color
+                e.hl.FillColor = color
+                e.hl.OutlineColor = color
+
                 e.bb.Adornee = head
-                e.label.TextColor3 = color
+                e.nameLabel.TextColor3 = color
+                e.nameLabel.Text = plr.DisplayName
+
                 local dist = myRoot and math.floor((myRoot.Position - head.Position).Magnitude) or 0
-                local hp = hum and tostring(math.floor(hum.Health)) or "?"
-                e.label.Text = ("%s\n[%d studs | %s HP]"):format(plr.DisplayName, dist, hp)
+                if hum and hum.MaxHealth > 0 then
+                    local ratio = math.clamp(hum.Health / hum.MaxHealth, 0, 1)
+                    e.infoLabel.Text = ("%d HP | %d studs"):format(math.floor(hum.Health), dist)
+                    e.barFill.Size = UDim2.fromScale(ratio, 1)
+                    e.barFill.BackgroundColor3 = hpColor(ratio)
+                else
+                    e.infoLabel.Text = ("? HP | %d studs"):format(dist)
+                    e.barFill.Size = UDim2.fromScale(1, 1)
+                    e.barFill.BackgroundColor3 = color
+                end
             else
                 removeESP(plr)
             end
@@ -208,11 +293,16 @@ end
 track(Players.PlayerRemoving:Connect(removeESP))
 track(RunService.RenderStepped:Connect(updateESP))
 
+-- Vòng FOV cố định chính giữa màn hình
 local fov = make("Frame", {
-    AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1, Visible = false, ZIndex = 0,
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5),
+    BackgroundTransparency = 1,
+    Visible = false,
+    ZIndex = 0,
 }, Gui)
 corner(fov, UDim.new(1, 0))
-make("UIStroke", { Color = WHITE, Thickness = 1.5, Transparency = 0.3 }, fov)
+make("UIStroke", { Color = WHITE, Thickness = 1.5, Transparency = 0.25 }, fov)
 
 local function isVisible(part, char)
     if not Camera then return false end
@@ -225,7 +315,6 @@ local function isVisible(part, char)
     return hit == nil or hit:IsDescendantOf(char)
 end
 
--- Chỉ chọn địch và ưu tiên tuyệt đối phần Head
 local function getTarget(center)
     if not Camera then return nil end
     local bestPart, bestDist = nil, S.FOV
@@ -262,12 +351,13 @@ end
 RunService:BindToRenderStep("MoeAim", Enum.RenderPriority.Camera.Value + 1, function()
     Camera = Workspace.CurrentCamera
     if not Camera then return end
-    fov.Visible = S.Aimbot
-    if not S.Aimbot then return end
 
-    local center = MOBILE and (Camera.ViewportSize / 2) or UIS:GetMouseLocation()
+    local center = Camera.ViewportSize / 2
     fov.Position = UDim2.fromOffset(center.X, center.Y)
     fov.Size = UDim2.fromOffset(S.FOV * 2, S.FOV * 2)
+    fov.Visible = S.Aimbot
+
+    if not S.Aimbot then return end
 
     local headPart = getTarget(center)
     if not headPart then return end
@@ -276,7 +366,6 @@ RunService:BindToRenderStep("MoeAim", Enum.RenderPriority.Camera.Value + 1, func
     local targetPos = headPart.Position
     local lockedCFrame = CFrame.lookAt(origin, targetPos)
 
-    -- Ghim chặt vào đầu: khi Strength >= LOCK_SNAP_THRESHOLD thì khóa cứng vào đầu
     if S.Strength >= LOCK_SNAP_THRESHOLD then
         Camera.CFrame = lockedCFrame
     else
@@ -409,6 +498,7 @@ end
 
 addSection("ESP Địch")
 addToggle("Bật ESP Địch", false, setESP)
+addToggle("Khung Highlight", true, function(v) S.ESPHighlight = v end)
 addToggle("Màu theo team địch", true, function(v) S.ESPTeam = v end)
 
 addSection("Aimbot (ghim đầu địch)")
