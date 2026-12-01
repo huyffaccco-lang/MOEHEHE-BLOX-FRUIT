@@ -7,8 +7,7 @@ local CoreGui    = game:GetService("CoreGui")
 
 if not game:IsLoaded() then game.Loaded:Wait() end
 
-local LP     = Players.LocalPlayer
-local Camera = Workspace.CurrentCamera
+local LP = Players.LocalPlayer
 
 local env = (getgenv and getgenv()) or _G
 if env.RR_Cleanup then pcall(env.RR_Cleanup) end
@@ -22,17 +21,13 @@ local OFF    = Color3.fromRGB(78, 72, 94)
 local WHITE  = Color3.new(1, 1, 1)
 
 local Config = {
-    AutoPlay      = false,
-    AutoDash      = true,   -- Phím Q khi chạy tới cầu xa
-    AutoSmash     = true,   -- Nhảy + giữ đánh khi cầu trên cao
-    AutoSkill     = true,   -- Tự dùng kỹ năng (phím 1 / 2)
-    SkinMod       = false,  -- Mod skin tạm thời cho vợt hiện tại
-    SwingReach    = 14,     -- Khoảng cách bắt đầu vung vợt (studs)
-    DashDistance  = 18,     -- Khoảng cách kích chạy nhanh Q (studs)
-    SmashHeight   = 11,     -- Độ cao cầu (Y) để nhảy đập
-    PowerHoldTime = 0.22,   -- Thời gian giữ đánh (power swing)
-    SkillCooldown = 1.2,    -- Giãn cách bấm skill (giây)
-    SkinColor     = Color3.fromRGB(255, 90, 175),
+    AutoHit       = false, -- Đánh trúng khi cầu vào tầm (không ép di chuyển)
+    FastLowSpam   = true,  -- Đánh cầu nhanh và thấp liên tục khi vào tầm
+    FaceShuttle   = true,  -- Xoay hướng nhân vật về phía cầu khi đánh
+    HitRadius     = 18,    -- Tầm bắt cầu quanh nhân vật / vợt (studs)
+    LowMaxOffset  = 8.5,   -- Ngưỡng chiều cao tương đối để ưu tiên đánh cầu thấp (studs)
+    NormalDelay   = 0.14,  -- Giãn cách đánh thường (giây)
+    FastLowDelay  = 0.055, -- Giãn cách đánh nhanh & thấp liên tục (giây)
 }
 
 local conns = {}
@@ -50,71 +45,11 @@ local function corner(inst, r)
 end
 
 local function isPointer(i)
-    return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch
+    return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType.Touch
 end
 
 local function isMove(i)
     return i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType.Touch
-end
-
-local function pressKey(keyCode, holdSec)
-    pcall(function()
-        if VIM then
-            VIM:SendKeyEvent(true, keyCode, false, game)
-            if holdSec and holdSec > 0 then
-                task.delay(holdSec, function()
-                    pcall(function()
-                        VIM:SendKeyEvent(false, keyCode, false, game)
-                    end)
-                end)
-            else
-                task.delay(0.05, function()
-                    pcall(function()
-                        VIM:SendKeyEvent(false, keyCode, false, game)
-                    end)
-                end)
-            end
-        end
-    end)
-end
-
-local lastSwing = 0
-local lastDash  = 0
-local lastSkill = 0
-local isHoldingSwing = false
-
-local function triggerSwing(power)
-    local now = os.clock()
-    if now - lastSwing < 0.14 then return end
-    lastSwing = now
-
-    local char = LP.Character
-    local tool = char and char:FindFirstChildOfClass("Tool")
-    if tool then
-        pcall(function() tool:Activate() end)
-    end
-
-    pcall(function()
-        if VIM then
-            VIM:SendMouseButtonEvent(0, 0, 0, true, game, 0)
-            isHoldingSwing = true
-            local dur = power and Config.PowerHoldTime or 0.04
-            task.delay(dur, function()
-                isHoldingSwing = false
-                pcall(function()
-                    VIM:SendMouseButtonEvent(0, 0, 0, false, game, 0)
-                end)
-            end)
-        elseif mouse1press and mouse1release then
-            mouse1press()
-            local dur = power and Config.PowerHoldTime or 0.04
-            task.delay(dur, function()
-                pcall(mouse1release)
-            end)
-        elseif mouse1click then
-            mouse1click()
-        end
-    end)
 end
 
 local function getCharacterParts()
@@ -128,7 +63,6 @@ local function getCharacterParts()
     return char, hum, root
 end
 
--- Dò cầu / bóng trong Workspace theo tên hoặc thuộc tính phổ biến (cần xác minh tên thật trên build)
 local SHUTTLE_KEYWORDS = {
     "shuttle", "birdie", "ball", "puck", "disc", "cầu", "cau"
 }
@@ -147,185 +81,107 @@ local function looksLikeShuttle(inst)
     return false
 end
 
-local function findActiveShuttle(myRoot)
+local function findNearestShuttle(myRoot, maxDist)
     local bestPart = nil
-    local bestScore = math.huge
+    local bestDist = maxDist
 
-    local function inspectNode(node)
-        if looksLikeShuttle(node) then
-            if node:IsA("BasePart") then
-                local d = (node.Position - myRoot.Position).Magnitude
-                local score = d + (node.AssemblyLinearVelocity.Magnitude * 0.15)
-                if score < bestScore then
-                    bestScore = score
-                    bestPart = node
-                end
-            elseif node:IsA("Model") then
-                local p = node.PrimaryPart or node:FindFirstChildWhichIsA("BasePart", true)
-                if p then
-                    local d = (p.Position - myRoot.Position).Magnitude
-                    local score = d + (p.AssemblyLinearVelocity.Magnitude * 0.15)
-                    if score < bestScore then
-                        bestScore = score
-                        bestPart = p
-                    end
-                end
+    local function checkInst(inst)
+        if not looksLikeShuttle(inst) then return end
+        local part = nil
+        if inst:IsA("BasePart") then
+            part = inst
+        elseif inst:IsA("Model") then
+            part = inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true)
+        end
+        if part and part:IsA("BasePart") then
+            local d = (part.Position - myRoot.Position).Magnitude
+            if d <= bestDist then
+                bestDist = d
+                bestPart = part
             end
         end
     end
 
-    for _, child in ipairs(Workspace:GetChildren()) do
-        inspectNode(child)
-        for _, desc in ipairs(child:GetDescendants()) do
+    for _, obj in ipairs(Workspace:GetChildren()) do
+        checkInst(obj)
+        for _, desc in ipairs(obj:GetDescendants()) do
             if desc:IsA("BasePart") or desc:IsA("Model") then
-                inspectNode(desc)
+                checkInst(desc)
             end
         end
     end
 
-    return bestPart
+    return bestPart, bestDist
 end
 
--- Ước lượng điểm rơi khi cầu bay tới khu vực sân/nhân vật
-local function predictLandingPos(shuttlePart, myRoot)
-    local pos = shuttlePart.Position
-    local vel = shuttlePart.AssemblyLinearVelocity
-    if vel.Magnitude < 1 then
-        return pos
+local function faceTowardFlat(root, targetPos)
+    local flatTarget = Vector3.new(targetPos.X, root.Position.Y, targetPos.Z)
+    if (flatTarget - root.Position).Magnitude > 0.05 then
+        pcall(function()
+            root.CFrame = CFrame.lookAt(root.Position, flatTarget)
+        end)
     end
-
-    -- Tính thời gian chạm gần mặt phẳng ngang của nhân vật (hoặc rơi xuống)
-    local dy = myRoot.Position.Y - pos.Y
-    local vy = vel.Y
-    local g = Workspace.Gravity > 0 and Workspace.Gravity or 196.2
-    local t = 0.15
-
-    if vy < 0 or dy < 0 then
-        -- Giải phương trình rơi tự do đơn giản: pos.Y + vy*t - 0.5*g*t^2 = myRoot.Position.Y
-        local a = 0.5 * g
-        local b = -vy
-        local c = pos.Y - myRoot.Position.Y
-        local disc = b * b - 4 * a * c
-        if disc >= 0 then
-            local t1 = (b + math.sqrt(disc)) / (2 * a)
-            local t2 = (b - math.sqrt(disc)) / (2 * a)
-            local cand = math.max(t1, t2)
-            if cand > 0 and cand < 2.0 then
-                t = cand
-            end
-        end
-    else
-        t = math.clamp(vel.Magnitude > 5 and 0.25 or 0.1, 0.05, 0.8)
-    end
-
-    local predX = pos.X + vel.X * t
-    local predZ = pos.Z + vel.Z * t
-    return Vector3.new(predX, pos.Y, predZ)
 end
 
--- Mod skin tạm thời cho vợt hiện tại (chưa có tên part/mesh riêng của RACKET RIVALS)
-local modifiedParts = {}
-local function applyRacketSkin(enable)
+local lastSwing = 0
+local function doSwing(lowShot)
     local char = LP.Character
-    if not enable then
-        for part, old in pairs(modifiedParts) do
-            if part and part.Parent then
-                pcall(function()
-                    part.Color = old.Color
-                    part.Material = old.Material
-                end)
-            end
-        end
-        table.clear(modifiedParts)
-        return
+    local tool = char and char:FindFirstChildOfClass("Tool")
+    if tool then
+        pcall(function() tool:Activate() end)
     end
 
-    if not char then return end
-    for _, inst in ipairs(char:GetDescendants()) do
-        if inst:IsA("BasePart") and inst.Name ~= "HumanoidRootPart" then
-            local n = string.lower(inst.Name)
-            local parentName = inst.Parent and string.lower(inst.Parent.Name) or ""
-            if string.find(n, "racket", 1, true)
-                or string.find(n, "bat", 1, true)
-                or string.find(n, "blade", 1, true)
-                or string.find(n, "handle", 1, true)
-                or string.find(parentName, "racket", 1, true)
-                or inst.Parent:IsA("Tool")
-            then
-                if not modifiedParts[inst] then
-                    modifiedParts[inst] = {
-                        Color = inst.Color,
-                        Material = inst.Material,
-                    }
-                end
+    pcall(function()
+        if VIM then
+            VIM:SendMouseButtonEvent(0, 0, 0, true, game, 0)
+            local hold = lowShot and 0.02 or 0.05
+            task.delay(hold, function()
                 pcall(function()
-                    inst.Color = Config.SkinColor
-                    inst.Material = Enum.Material.Neon
+                    VIM:SendMouseButtonEvent(0, 0, 0, false, game, 0)
                 end)
-            end
+            end)
+        elseif mouse1click then
+            mouse1click()
         end
-    end
+    end)
 end
 
--- Vòng lặp tự chơi cầu (chạy nhanh, nhảy đập khi cầu cao, dùng skill chủ động)
 track(RunService.Heartbeat:Connect(function()
-    if Config.SkinMod then
-        applyRacketSkin(true)
-    elseif next(modifiedParts) ~= nil then
-        applyRacketSkin(false)
-    end
-
-    if not Config.AutoPlay then return end
+    if not Config.AutoHit then return end
 
     local char, hum, root = getCharacterParts()
     if not char or not hum or not root then return end
 
-    local shuttle = findActiveShuttle(root)
+    local shuttle, dist = findNearestShuttle(root, Config.HitRadius)
     if not shuttle then return end
 
-    local targetPos = predictLandingPos(shuttle, root)
-    local flatDelta = Vector3.new(targetPos.X - root.Position.X, 0, targetPos.Z - root.Position.Z)
-    local dist = flatDelta.Magnitude
+    local heightDiff = shuttle.Position.Y - root.Position.Y
+    local isLowBall = heightDiff <= Config.LowMaxOffset
 
-    -- Tự dùng kỹ năng chủ động (phím 1 / 2) khi có mục tiêu và hết cooldown
-    local now = os.clock()
-    if Config.AutoSkill and dist < 45 and (now - lastSkill >= Config.SkillCooldown) then
-        lastSkill = now
-        pressKey(Enum.KeyCode.One)
-        task.delay(0.15, function()
-            if Config.AutoPlay and Config.AutoSkill then
-                pressKey(Enum.KeyCode.Two)
-            end
-        end)
+    -- Nếu bật chế độ đánh nhanh & thấp liên tục, ưu tiên đánh ngay khi cầu ở mức thấp/trung
+    -- Hoặc đánh khi cầu trong tầm đánh chuẩn
+    local canHit = dist <= Config.HitRadius
+    if not canHit then return end
+
+    if Config.FaceShuttle then
+        faceTowardFlat(root, shuttle.Position)
     end
 
-    -- Chạy nhanh (Q) nếu cầu ở xa
-    if Config.AutoDash and dist > Config.DashDistance and (now - lastDash >= 0.75) then
-        lastDash = now
-        pressKey(Enum.KeyCode.Q)
-    end
-
-    -- Điều hướng nhân vật chạy tới vị trí cầu
-    if dist > 2.2 then
-        hum:MoveTo(Vector3.new(targetPos.X, root.Position.Y, targetPos.Z))
-    end
-
-    -- Nhảy đập nếu cầu ở trên cao
-    local isHigh = shuttle.Position.Y > (root.Position.Y + Config.SmashHeight)
-    if Config.AutoSmash and isHigh and dist <= Config.SwingReach + 4 then
-        if hum.FloorMaterial ~= Enum.Material.Air then
-            hum.Jump = true
+    local delaySec = Config.FastLowSpam and Config.FastLowDelay or Config.NormalDelay
+    if Config.FastLowSpam and not isLowBall then
+        -- Vẫn đánh khi cầu đang rơi xuống hoặc sát tầm thấp để giữ nhịp cầu thấp
+        if shuttle.AssemblyLinearVelocity.Y > 4 then
+            return
         end
     end
 
-    -- Đánh cầu khi vào tầm vợt
-    local actualDist = (shuttle.Position - root.Position).Magnitude
-    if actualDist <= Config.SwingReach then
-        triggerSwing(Config.AutoSmash and isHigh)
+    local now = os.clock()
+    if now - lastSwing >= delaySec then
+        lastSwing = now
+        doSwing(Config.FastLowSpam and isLowBall)
     end
 end))
 
--- UI điều khiển gọn trên cả PC và điện thoại
 local guiParent = CoreGui
 local pgui = LP:FindFirstChildOfClass("PlayerGui")
 if pgui then
@@ -343,7 +199,7 @@ local Gui = make("ScreenGui", {
 }, guiParent)
 
 local Main = make("Frame", {
-    Size = UDim2.fromOffset(MOBILE and 265 or 250, MOBILE and 315 or 300),
+    Size = UDim2.fromOffset(MOBILE and 260 or 245, MOBILE and 220 or 205),
     Position = UDim2.fromOffset(30, 130),
     BackgroundColor3 = BG,
     BorderSizePixel = 0,
@@ -356,7 +212,7 @@ local Title = make("TextLabel", {
     Size = UDim2.new(1, -36, 0, 34),
     Position = UDim2.fromOffset(8, 0),
     BackgroundTransparency = 1,
-    Text = "Racket Rivals Auto",
+    Text = "Racket Rivals Hit",
     TextXAlignment = Enum.TextXAlignment.Left,
     Font = Enum.Font.GothamBold,
     TextSize = 14,
@@ -431,16 +287,10 @@ local function addToggle(labelText, initial, onChanged)
     end)
 end
 
-addToggle("Tự chơi cầu (Auto)", false, function(v) Config.AutoPlay = v end)
-addToggle("Tự chạy nhanh (Q)", true, function(v) Config.AutoDash = v end)
-addToggle("Nhảy đập khi cầu cao", true, function(v) Config.AutoSmash = v end)
-addToggle("Tự dùng Skill (1/2)", true, function(v) Config.AutoSkill = v end)
-addToggle("Mod Skin Vợt (Test)", false, function(v)
-    Config.SkinMod = v
-    applyRacketSkin(v)
-end)
+addToggle("Auto đánh trúng cầu", false, function(v) Config.AutoHit = v end)
+addToggle("Đánh nhanh & thấp liên tục", true, function(v) Config.FastLowSpam = v end)
+addToggle("Tự xoay mặt theo cầu", true, function(v) Config.FaceShuttle = v end)
 
--- Kéo thả khung menu
 do
     local dragging = false
     local startInput = Vector2.zero
@@ -471,9 +321,7 @@ do
 end
 
 local function cleanup()
-    Config.AutoPlay = false
-    Config.SkinMod = false
-    applyRacketSkin(false)
+    Config.AutoHit = false
     for _, c in ipairs(conns) do
         pcall(function() c:Disconnect() end)
     end
@@ -483,4 +331,4 @@ end
 CloseBtn.Activated:Connect(cleanup)
 env.RR_Cleanup = cleanup
 
-print("[RacketRivals_Auto] loaded")
+print("[RacketRivals_Auto] v2 loaded")
