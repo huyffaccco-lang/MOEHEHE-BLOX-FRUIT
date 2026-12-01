@@ -20,20 +20,20 @@ local BG     = Color3.fromRGB(28, 24, 36)
 local ROW    = Color3.fromRGB(44, 38, 56)
 local OFF    = Color3.fromRGB(80, 74, 96)
 local WHITE  = Color3.new(1, 1, 1)
-local MENU_W, MENU_H = (MOBILE and 280 or 265), (MOBILE and 310 or 355)
+local MENU_W, MENU_H = (MOBILE and 285 or 270), (MOBILE and 340 or 405)
 local FIRE_DELAY = 0.1
-local AIM_DOT    = 0.996
-local LOCK_SNAP_THRESHOLD = 0.85
+local AIM_DOT    = 0.992
+local TELE_BACK_DIST = 4
 
 local S = {
     ESP          = false,
     ESPHighlight = true,
     ESPTeam      = true,
     Aimbot       = false,
-    AutoFire     = true,
+    AutoFire     = false,
     TeamCheck    = true,
-    WallCheck    = true,
-    FOV          = 150,
+    WallCheck    = false,
+    FOV          = 160,
     Strength     = 1,
 }
 
@@ -128,25 +128,59 @@ local function makeDraggable(handle, target, onClick)
     end))
 end
 
+-- Kiểm tra chuẩn xác đồng đội vs địch
+local function isTeammate(plr)
+    if not plr or plr == LP then return true end
+    if LP.Team ~= nil and plr.Team ~= nil then
+        return plr.Team == LP.Team
+    end
+    if LP.TeamColor and plr.TeamColor and LP.TeamColor == plr.TeamColor and tostring(plr.TeamColor) ~= "Medium stone grey" then
+        return true
+    end
+    -- Fallback nếu game không dùng Team service nhưng có Team attribute trên character/player
+    local myTeamAttr = LP:GetAttribute("Team") or (LP.Character and LP.Character:GetAttribute("Team"))
+    local theirTeamAttr = plr:GetAttribute("Team") or (plr.Character and plr.Character:GetAttribute("Team"))
+    if myTeamAttr ~= nil and theirTeamAttr ~= nil then
+        return myTeamAttr == theirTeamAttr
+    end
+    return false
+end
+
 local function isEnemy(plr)
     if not plr or plr == LP then return false end
     if not S.TeamCheck then return true end
-    if LP.Team ~= nil and plr.Team ~= nil then
-        return plr.Team ~= LP.Team
-    end
-    if LP.TeamColor and plr.TeamColor and LP.TeamColor ~= plr.TeamColor then
-        return true
-    end
-    return plr.Team == nil or plr.Team ~= LP.Team
+    return not isTeammate(plr)
 end
 
-local function getHeadPart(char)
+local function getRootPart(char)
+    if not char then return nil end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if hrp and hrp:IsA("BasePart") then return hrp end
+    if char.PrimaryPart and char.PrimaryPart:IsA("BasePart") then return char.PrimaryPart end
+    for _, d in ipairs(char:GetDescendants()) do
+        if d:IsA("BasePart") and (d.Name == "UpperTorso" or d.Name == "Torso") then
+            return d
+        end
+    end
+    return nil
+end
+
+local function getAimPart(char)
     if not char then return nil end
     local head = char:FindFirstChild("Head")
     if head and head:IsA("BasePart") then
         return head
     end
-    return nil
+    return getRootPart(char)
+end
+
+local function isAlive(char)
+    if not char or not char.Parent then return false end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then
+        return hum.Health > 0 and hum:GetState() ~= Enum.HumanoidStateType.Dead
+    end
+    return true
 end
 
 local function hpColor(ratio)
@@ -170,10 +204,16 @@ local function removeESP(plr)
     end
 end
 
+local function clearAllESP()
+    for plr in pairs(esp) do
+        removeESP(plr)
+    end
+end
+
 local function createESP(plr)
     local hl = make("Highlight", {
         FillTransparency = 0.65,
-        OutlineTransparency = 0.1,
+        OutlineTransparency = 0.05,
         DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
     }, espFolder)
 
@@ -237,12 +277,18 @@ local function teamColor(plr)
 end
 
 local function updateESP()
-    if not S.ESP then return end
-    local myChar = LP.Character
-    local myRoot = myChar and (myChar:FindFirstChild("HumanoidRootPart") or myChar.PrimaryPart)
+    if not S.ESP then
+        if next(esp) ~= nil then clearAllESP() end
+        return
+    end
 
+    local myChar = LP.Character
+    local myRoot = getRootPart(myChar)
+
+    -- Xóa ngay mọi ESP không còn là địch hợp lệ
     for plr in pairs(esp) do
-        if not isEnemy(plr) then
+        local c = plr.Character
+        if not plr.Parent or not isEnemy(plr) or not isAlive(c) then
             removeESP(plr)
         end
     end
@@ -251,21 +297,22 @@ local function updateESP()
         if isEnemy(plr) then
             local char = plr.Character
             local hum  = char and char:FindFirstChildOfClass("Humanoid")
-            local head = getHeadPart(char) or (char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart))
-            if char and head and (hum == nil or hum.Health > 0) then
+            local anchor = getAimPart(char) or getRootPart(char)
+            if char and anchor and isAlive(char) then
                 local e = esp[plr] or createESP(plr)
                 local color = teamColor(plr)
 
                 e.hl.Enabled = S.ESPHighlight
-                e.hl.Adornee = char
+                e.hl.Adornee = S.ESPHighlight and char or nil
                 e.hl.FillColor = color
                 e.hl.OutlineColor = color
 
-                e.bb.Adornee = head
+                e.bb.Enabled = true
+                e.bb.Adornee = anchor
                 e.nameLabel.TextColor3 = color
                 e.nameLabel.Text = plr.DisplayName
 
-                local dist = myRoot and math.floor((myRoot.Position - head.Position).Magnitude) or 0
+                local dist = myRoot and math.floor((myRoot.Position - anchor.Position).Magnitude) or 0
                 if hum and hum.MaxHealth > 0 then
                     local ratio = math.clamp(hum.Health / hum.MaxHealth, 0, 1)
                     e.infoLabel.Text = ("%d HP | %d studs"):format(math.floor(hum.Health), dist)
@@ -279,6 +326,8 @@ local function updateESP()
             else
                 removeESP(plr)
             end
+        else
+            removeESP(plr)
         end
     end
 end
@@ -286,7 +335,7 @@ end
 local function setESP(on)
     S.ESP = on
     if not on then
-        for plr in pairs(esp) do removeESP(plr) end
+        clearAllESP()
     end
 end
 
@@ -305,30 +354,43 @@ corner(fov, UDim.new(1, 0))
 make("UIStroke", { Color = WHITE, Thickness = 1.5, Transparency = 0.25 }, fov)
 
 local function isVisible(part, char)
+    if not S.WallCheck then return true end
     if not Camera then return false end
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = { LP.Character, char }
+    params.FilterDescendantsInstances = { LP.Character, char, Camera }
     local origin = Camera.CFrame.Position
     local dir = part.Position - origin
     local hit = Workspace:Raycast(origin, dir, params)
-    return hit == nil or hit:IsDescendantOf(char)
+    if hit == nil then return true end
+    if char and hit:IsDescendantOf(char) then return true end
+    -- Bỏ qua part trong suốt hoặc non-collidable (kính, hiệu ứng, hitbox ảo)
+    if hit:IsA("BasePart") and (not hit.CanCollide or hit.Transparency >= 0.7) then
+        return true
+    end
+    return false
 end
 
 local function getTarget(center)
     if not Camera then return nil end
-    local bestPart, bestDist = nil, S.FOV
+    local bestPart, bestScore = nil, math.huge
     for _, plr in ipairs(Players:GetPlayers()) do
         if isEnemy(plr) then
             local char = plr.Character
-            local hum  = char and char:FindFirstChildOfClass("Humanoid")
-            local head = getHeadPart(char)
-            if head and (hum == nil or hum.Health > 0) then
-                local pos, onScreen = Camera:WorldToViewportPoint(head.Position)
-                if onScreen and pos.Z > 0 then
-                    local d = (Vector2.new(pos.X, pos.Y) - center).Magnitude
-                    if d <= bestDist and (not S.WallCheck or isVisible(head, char)) then
-                        bestPart, bestDist = head, d
+            if isAlive(char) then
+                local part = getAimPart(char)
+                if part then
+                    local pos, onScreen = Camera:WorldToViewportPoint(part.Position)
+                    if onScreen and pos.Z > 0 then
+                        local screenDist = (Vector2.new(pos.X, pos.Y) - center).Magnitude
+                        if screenDist <= S.FOV and isVisible(part, char) then
+                            -- Ưu tiên mục tiêu gần tâm FOV hơn, nếu bằng nhau thì ưu tiên gần hơn
+                            local score = screenDist + pos.Z * 0.05
+                            if score < bestScore then
+                                bestScore = score
+                                bestPart = part
+                            end
+                        end
                     end
                 end
             end
@@ -348,7 +410,49 @@ local function fire()
     end
 end
 
-RunService:BindToRenderStep("MoeAim", Enum.RenderPriority.Camera.Value + 1, function()
+-- Tele ra sau lưng địch gần nhất
+local function teleportBehindEnemy()
+    local myChar = LP.Character
+    local myRoot = getRootPart(myChar)
+    if not myRoot then return false end
+
+    local bestRoot = nil
+    local bestDist = math.huge
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if isEnemy(plr) then
+            local char = plr.Character
+            if isAlive(char) then
+                local targetRoot = getRootPart(char)
+                if targetRoot then
+                    local d = (targetRoot.Position - myRoot.Position).Magnitude
+                    if d < bestDist then
+                        bestDist = d
+                        bestRoot = targetRoot
+                    end
+                end
+            end
+        end
+    end
+
+    if not bestRoot then return false end
+
+    -- Phía sau lưng địch theo hướng nhìn hiện tại của địch
+    local backPos = bestRoot.Position - (bestRoot.CFrame.LookVector * TELE_BACK_DIST) + Vector3.new(0, 0.5, 0)
+    local lookAtEnemy = CFrame.lookAt(backPos, Vector3.new(bestRoot.Position.X, backPos.Y, bestRoot.Position.Z))
+
+    myChar:PivotTo(lookAtEnemy)
+    if Camera then
+        local camOrigin = Camera.CFrame.Position
+        local aimTarget = getAimPart(bestRoot.Parent)
+        if aimTarget then
+            Camera.CFrame = CFrame.lookAt(camOrigin, aimTarget.Position)
+        end
+    end
+    return true
+end
+
+RunService:BindToRenderStep("MoeAim", Enum.RenderPriority.Last.Value - 1, function()
     Camera = Workspace.CurrentCamera
     if not Camera then return end
 
@@ -359,14 +463,14 @@ RunService:BindToRenderStep("MoeAim", Enum.RenderPriority.Camera.Value + 1, func
 
     if not S.Aimbot then return end
 
-    local headPart = getTarget(center)
-    if not headPart then return end
+    local aimPart = getTarget(center)
+    if not aimPart then return end
 
     local origin = Camera.CFrame.Position
-    local targetPos = headPart.Position
+    local targetPos = aimPart.Position
     local lockedCFrame = CFrame.lookAt(origin, targetPos)
 
-    if S.Strength >= LOCK_SNAP_THRESHOLD then
+    if S.Strength >= 0.99 then
         Camera.CFrame = lockedCFrame
     else
         Camera.CFrame = Camera.CFrame:Lerp(lockedCFrame, S.Strength)
@@ -381,6 +485,13 @@ RunService:BindToRenderStep("MoeAim", Enum.RenderPriority.Camera.Value + 1, func
         end
     end
 end)
+
+track(UIS.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    if input.KeyCode == Enum.KeyCode.T then
+        teleportBehindEnemy()
+    end
+end))
 
 local Main = make("Frame", {
     Size = UDim2.fromOffset(MENU_W, MENU_H), Position = UDim2.fromOffset(40, 212),
@@ -457,16 +568,33 @@ local function addToggle(text, default, callback)
     end)
 end
 
+local function addButton(text, callback)
+    local btn = make("TextButton", {
+        Size = UDim2.new(1, -6, 0, ROW_H),
+        BackgroundColor3 = Color3.fromRGB(75, 42, 92),
+        AutoButtonColor = true,
+        Text = text,
+        Font = Enum.Font.GothamBold,
+        TextSize = 13,
+        TextColor3 = WHITE,
+        LayoutOrder = nextOrder(),
+    }, Content)
+    corner(btn, UDim.new(0, 8))
+    make("UIStroke", { Color = ACCENT, Thickness = 1, Transparency = 0.35 }, btn)
+    btn.Activated:Connect(callback)
+    return btn
+end
+
 local function addSlider(text, min, max, default, fmt, callback)
     local holder = make("Frame", {
         Size = UDim2.new(1, -6, 0, ROW_H + 12), BackgroundColor3 = ROW, LayoutOrder = nextOrder(),
     }, Content)
     corner(holder, UDim.new(0, 8))
     local label = make("TextLabel", {
-        Size = UDim2.new(1, -20, 0, 20), Position = UDim2.fromOffset(10, 3),
-        BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left,
-        Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = WHITE,
-    }, holder)
+                        Size = UDim2.new(1, -20, 0, 20), Position = UDim2.fromOffset(10, 3),
+            BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left,
+            Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = WHITE,
+        }, holder)
     local bar = make("Frame", {
         Size = UDim2.new(1, -20, 0, 8), Position = UDim2.new(0, 10, 1, -16), BackgroundColor3 = OFF,
     }, holder)
@@ -503,13 +631,18 @@ addToggle("Màu theo team địch", true, function(v) S.ESPTeam = v end)
 
 addSection("Aimbot (ghim đầu địch)")
 addToggle("Bật Aimbot", false, function(v) S.Aimbot = v end)
-addToggle("Tự bắn", true, function(v) S.AutoFire = v end)
+addToggle("Tự bắn", false, function(v) S.AutoFire = v end)
 addToggle("Team Check (bỏ đồng đội)", true, function(v) S.TeamCheck = v end)
-addToggle("Wall Check", true, function(v) S.WallCheck = v end)
+addToggle("Wall Check", false, function(v) S.WallCheck = v end)
 addSlider("FOV", 30, 500, S.FOV, function(v) return ("%d px"):format(v) end,
     function(v) S.FOV = math.floor(v) end)
 addSlider("Lực aim (1.00 = khóa chặt)", 0.05, 1, S.Strength, function(v) return ("%.2f"):format(v) end,
     function(v) S.Strength = v end)
+
+addSection("Dịch chuyển")
+addButton("Tele ra sau địch [Phím T]", function()
+    teleportBehindEnemy()
+end)
 
 local Launcher = make("Frame", {
     Size = UDim2.fromOffset(96, 86), Position = UDim2.fromOffset(40, 120), BackgroundTransparency = 1,
@@ -551,4 +684,4 @@ end
 CloseBtn.Activated:Connect(destroyAll)
 env.MoeCleanup = destroyAll
 
-print("[MoeHeHe] loaded, parent = " .. tostring(Gui.Parent))
+print("[MoeHeHe] v3 loaded, parent = " .. tostring(Gui.Parent))
