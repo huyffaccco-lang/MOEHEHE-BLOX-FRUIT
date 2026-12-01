@@ -45,11 +45,59 @@ local function corner(inst, r)
 end
 
 local function isPointer(i)
-    return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType.Touch
+    return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch
 end
 
 local function isMove(i)
-    return i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType.Touch
+    return i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch
+end
+
+local function makeDraggable(handle, target, onTap)
+    handle.Active = true
+    target.Active = true
+    local dragging = false
+    local moved = false
+    local startInput = Vector2.zero
+    local startPos = target.Position
+
+    track(handle.InputBegan:Connect(function(input)
+        if isPointer(input) then
+            dragging = true
+            moved = false
+            startInput = Vector2.new(input.Position.X, input.Position.Y)
+            startPos = target.Position
+
+            local endedConn
+            endedConn = input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    if endedConn then endedConn:Disconnect() end
+                    local wasMoved = moved
+                    dragging = false
+                    moved = false
+                    if not wasMoved and onTap then
+                        onTap()
+                    end
+                end
+            end)
+        end
+    end))
+
+    track(UIS.InputChanged:Connect(function(input)
+        if dragging and isMove(input) then
+            local delta = Vector2.new(input.Position.X, input.Position.Y) - startInput
+            if delta.Magnitude > 6 then
+                moved = true
+            end
+            if moved then
+                target.Position = UDim2.new(
+                    startPos.X.Scale,
+                    startPos.X.Offset + delta.X,
+                    startPos.Y.Scale,
+                    startPos.Y.Offset + delta.Y
+                )
+            end
+        end
+    end))
 end
 
 local function getCharacterParts()
@@ -158,10 +206,7 @@ track(RunService.Heartbeat:Connect(function()
     local heightDiff = shuttle.Position.Y - root.Position.Y
     local isLowBall = heightDiff <= Config.LowMaxOffset
 
-    -- Nếu bật chế độ đánh nhanh & thấp liên tục, ưu tiên đánh ngay khi cầu ở mức thấp/trung
-    -- Hoặc đánh khi cầu trong tầm đánh chuẩn
-    local canHit = dist <= Config.HitRadius
-    if not canHit then return end
+    if dist > Config.HitRadius then return end
 
     if Config.FaceShuttle then
         faceTowardFlat(root, shuttle.Position)
@@ -169,7 +214,6 @@ track(RunService.Heartbeat:Connect(function()
 
     local delaySec = Config.FastLowSpam and Config.FastLowDelay or Config.NormalDelay
     if Config.FastLowSpam and not isLowBall then
-        -- Vẫn đánh khi cầu đang rơi xuống hoặc sát tầm thấp để giữ nhịp cầu thấp
         if shuttle.AssemblyLinearVelocity.Y > 4 then
             return
         end
@@ -198,18 +242,22 @@ local Gui = make("ScreenGui", {
     DisplayOrder = 999999,
 }, guiParent)
 
+local MENU_W = MOBILE and 260 or 245
+local MENU_H = MOBILE and 220 or 205
+
 local Main = make("Frame", {
-    Size = UDim2.fromOffset(MOBILE and 260 or 245, MOBILE and 220 or 205),
-    Position = UDim2.fromOffset(30, 130),
+    Size = UDim2.fromOffset(MENU_W, MENU_H),
+    Position = UDim2.fromOffset(30, 195),
     BackgroundColor3 = BG,
     BorderSizePixel = 0,
     Active = true,
+    Visible = false,
 }, Gui)
 corner(Main, UDim.new(0, 10))
 make("UIStroke", { Color = ACCENT, Thickness = 1.5 }, Main)
 
 local Title = make("TextLabel", {
-    Size = UDim2.new(1, -36, 0, 34),
+    Size = UDim2.new(1, -68, 0, 34),
     Position = UDim2.fromOffset(8, 0),
     BackgroundTransparency = 1,
     Text = "Racket Rivals Hit",
@@ -218,6 +266,17 @@ local Title = make("TextLabel", {
     TextSize = 14,
     TextColor3 = ACCENT,
 }, Main)
+
+local MinBtn = make("TextButton", {
+    Size = UDim2.fromOffset(26, 24),
+    Position = UDim2.new(1, -62, 0, 5),
+    BackgroundColor3 = ROW,
+    Text = "-",
+    Font = Enum.Font.GothamBold,
+    TextSize = 14,
+    TextColor3 = WHITE,
+}, Main)
+corner(MinBtn, UDim.new(0, 6))
 
 local CloseBtn = make("TextButton", {
     Size = UDim2.fromOffset(26, 24),
@@ -291,34 +350,44 @@ addToggle("Auto đánh trúng cầu", false, function(v) Config.AutoHit = v end)
 addToggle("Đánh nhanh & thấp liên tục", true, function(v) Config.FastLowSpam = v end)
 addToggle("Tự xoay mặt theo cầu", true, function(v) Config.FaceShuttle = v end)
 
-do
-    local dragging = false
-    local startInput = Vector2.zero
-    local startPos = Main.Position
-    Title.Active = true
+-- Logo vòng tròn nhỏ di chuyển được, chạm để bật/tắt menu
+local LogoBtn = make("TextButton", {
+    Size = UDim2.fromOffset(60, 60),
+    Position = UDim2.fromOffset(30, 125),
+    BackgroundColor3 = ACCENT,
+    Text = "RR",
+    Font = Enum.Font.GothamBold,
+    TextSize = 15,
+    TextColor3 = WHITE,
+    AutoButtonColor = false,
+    ZIndex = 10,
+}, Gui)
+corner(LogoBtn, UDim.new(1, 0))
+make("UIStroke", { Color = WHITE, Thickness = 2, Transparency = 0.25 }, LogoBtn)
 
-    Title.InputBegan:Connect(function(input)
-        if isPointer(input) then
-            dragging = true
-            startInput = Vector2.new(input.Position.X, input.Position.Y)
-            startPos = Main.Position
-            local c
-            c = input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then
-                    c:Disconnect()
-                    dragging = false
-                end
-            end)
-        end
-    end)
-
-    track(UIS.InputChanged:Connect(function(input)
-        if dragging and isMove(input) then
-            local delta = Vector2.new(input.Position.X, input.Position.Y) - startInput
-            Main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
-        end
-    end))
+local function toggleMenu()
+    if Main.Visible then
+        Main.Visible = false
+        return
+    end
+    local cam = Workspace.CurrentCamera
+    local vp = (cam and cam.ViewportSize) or Vector2.new(800, 600)
+    local p = LogoBtn.Position
+    local x = math.clamp(p.X.Offset, 8, math.max(8, vp.X - MENU_W - 8))
+    local y = p.Y.Offset + 68
+    if y + MENU_H > vp.Y - 8 then
+        y = math.max(8, p.Y.Offset - MENU_H - 8)
+    end
+    Main.Position = UDim2.fromOffset(x, y)
+    Main.Visible = true
 end
+
+makeDraggable(LogoBtn, LogoBtn, toggleMenu)
+makeDraggable(Title, Main)
+
+MinBtn.Activated:Connect(function()
+    Main.Visible = false
+end)
 
 local function cleanup()
     Config.AutoHit = false
@@ -331,4 +400,4 @@ end
 CloseBtn.Activated:Connect(cleanup)
 env.RR_Cleanup = cleanup
 
-print("[RacketRivals_Auto] v2 loaded")
+print("[RacketRivals_Auto] v3 loaded")
