@@ -134,17 +134,25 @@ end
 
 local function isTeammate(plr)
     if not plr or plr == LP then return true end
+
     if LP.Team ~= nil and plr.Team ~= nil then
-        return plr.Team == LP.Team
+        return LP.Team == plr.Team
     end
-    if LP.TeamColor and plr.TeamColor and LP.TeamColor == plr.TeamColor and tostring(plr.TeamColor) ~= "Medium stone grey" then
-        return true
+
+    if LP.TeamColor and plr.TeamColor then
+        local myCol = tostring(LP.TeamColor)
+        local theirCol = tostring(plr.TeamColor)
+        if myCol ~= "Medium stone grey" and theirCol ~= "Medium stone grey" then
+            return LP.TeamColor == plr.TeamColor
+        end
     end
+
     local myTeamAttr = LP:GetAttribute("Team") or (LP.Character and LP.Character:GetAttribute("Team"))
     local theirTeamAttr = plr:GetAttribute("Team") or (plr.Character and plr.Character:GetAttribute("Team"))
     if myTeamAttr ~= nil and theirTeamAttr ~= nil then
         return myTeamAttr == theirTeamAttr
     end
+
     return false
 end
 
@@ -602,6 +610,7 @@ local function addButton(text, callback)
     corner(btn, UDim.new(0, 8))
     make("UIStroke", { Color = ACCENT, Thickness = 1, Transparency = 0.35 }, btn)
     btn.Activated:Connect(callback)
+        btn.Activated:Connect(callback)
     return btn
 end
 
@@ -720,4 +729,4 @@ end
 CloseBtn.Activated:Connect(destroyAll)
 env.MoeCleanup = destroyAll
 
-print("[MoeHeHe] v4 loaded, parent = " .. tostring(Gui.Parent))
+print("[MoeHeHe] v5 loaded, parent = " .. tostring(Gui.Parent))
