@@ -5,6 +5,7 @@ local VIM = game:GetService("VirtualInputManager")
 local Workspace = game:GetService("Workspace")
 local Lighting = game:GetService("Lighting")
 local CoreGui = game:GetService("CoreGui")
+local GuiService = game:GetService("GuiService")
 
 if not game:IsLoaded() then game.Loaded:Wait() end
 local LP = Players.LocalPlayer
@@ -31,6 +32,11 @@ local Config = {
     TeleCooldown = 0.16,
     SwingCooldown = 0.16,
     ScanInterval = 0.45,
+    SwingDelay = 0.07,   -- chờ server nhận CFrame mới trước khi swing
+    SmashReach = 4.5,    -- cầu cao hơn root tối đa bao nhiêu studs thì mới đập
+    SmashTimeout = 0.9,  -- quá thời gian này thì swing luôn, tránh kẹt
+    UseMouseAim = true,
+    AimDistance = 45,
 }
 
 local conns = {}
@@ -246,6 +252,7 @@ local lastSwing = 0
 local lastTele = 0
 local lastJump = 0
 local lastTick = 0
+local plan = nil -- { dir, low, created }
 
 local function triggerJump(hum)
     local now = os.clock()
@@ -253,28 +260,42 @@ local function triggerJump(hum)
     lastJump = now
     pcall(function()
         hum.Jump = true
-        if hum:GetState() ~= Enum.HumanoidStateType.Jumping and hum:GetState() ~= Enum.HumanoidStateType.Freefall then
+        local st = hum:GetState()
+        if st ~= Enum.HumanoidStateType.Jumping and st ~= Enum.HumanoidStateType.Freefall then
             hum:ChangeState(Enum.HumanoidStateType.Jumping)
         end
     end)
 end
 
-local function swingRacket()
+local function worldToMouse(worldPoint)
+    local cam = Workspace.CurrentCamera
+    if not cam then return nil end
+    local v = cam:WorldToViewportPoint(worldPoint)
+    if v.Z <= 0 then return nil end
+    local inset = GuiService:GetGuiInset()
+    return v.X + inset.X, v.Y + inset.Y
+end
+
+local function swingRacket(aimWorld)
+    if Config.UseMouseAim and aimWorld and VIM then
+        local x, y = worldToMouse(aimWorld)
+        if x then
+            local ok = pcall(function()
+                VIM:SendMouseMoveEvent(x, y, game)
+                VIM:SendMouseButtonEvent(x, y, 0, true, game, 0)
+            end)
+            if ok then
+                task.delay(0.03, function()
+                    pcall(function() VIM:SendMouseButtonEvent(x, y, 0, false, game, 0) end)
+                end)
+                return
+            end
+        end
+    end
     local char = LP.Character
     local tool = char and char:FindFirstChildOfClass("Tool")
-    local activatedTool = false
     if tool then
-        activatedTool = pcall(function() tool:Activate() end)
-    end
-    if not activatedTool and VIM then
-        pcall(function()
-            VIM:SendMouseButtonEvent(0, 0, 0, true, game, 0)
-            task.delay(0.02, function()
-                pcall(function()
-                    VIM:SendMouseButtonEvent(0, 0, 0, false, game, 0)
-                end)
-            end)
-        end)
+        pcall(function() tool:Activate() end)
     end
 end
 
@@ -292,53 +313,64 @@ track(RunService.Heartbeat:Connect(function()
     if not Config.HomeTeleHit then
         homeAnchor = nil
         netDir = nil
+        plan = nil
         return
     end
 
     local char, hum, root = getCharParts()
-    if not char or not hum or not root then return end
+    if not char or not hum or not root then plan = nil return end
 
     ensureHomeReference(root)
 
     local shuttle = getTargetShuttle(root)
-    if not shuttle then return end
+    if not shuttle then plan = nil return end
 
-    local baseDir = netDir or Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
-    if baseDir.Magnitude < 0.05 then
-        baseDir = Vector3.new(0, 0, -1)
-    else
-        baseDir = baseDir.Unit
+    -- chọn góc đúng 1 lần cho mỗi cú đánh
+    if not plan then
+        local baseDir = netDir or Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
+        baseDir = baseDir.Magnitude < 0.05 and Vector3.new(0, 0, -1) or baseDir.Unit
+        local dir, low = baseDir, false
+        if Config.TrickShots then
+            trickStep = (trickStep % #TRICK_ANGLES) + 1
+            dir = CFrame.fromAxisAngle(Vector3.yAxis, TRICK_ANGLES[trickStep]):VectorToWorldSpace(baseDir).Unit
+            low = (trickStep % 3 == 0)
+        end
+        plan = { dir = dir, low = low, created = now }
     end
 
-    local aimDir = baseDir
-    local isLowTrick = false
-    if Config.TrickShots then
-        trickStep = (trickStep % #TRICK_ANGLES) + 1
-        local ang = TRICK_ANGLES[trickStep]
-        aimDir = CFrame.fromAxisAngle(Vector3.yAxis, ang):VectorToWorldSpace(baseDir).Unit
-        isLowTrick = (trickStep % 3 == 0)
-    end
-
-    local ballHeightAboveMe = shuttle.Position.Y - root.Position.Y
-    if Config.JumpSmash and ballHeightAboveMe >= Config.MinSmashHeight then
-        triggerJump(hum)
-    end
+    local heightAbove = shuttle.Position.Y - root.Position.Y
+    local smashNeeded = Config.JumpSmash and heightAbove >= Config.MinSmashHeight
+    if smashNeeded then triggerJump(hum) end
 
     if now - lastTele >= Config.TeleCooldown then
         lastTele = now
-        local offset = isLowTrick and (Config.StandOffset + 0.65) or Config.StandOffset
-        local standRaw = shuttle.Position - aimDir * offset
-        local standPos = clampHomeStandPos(standRaw, root.Position.Y)
-        local facePoint = standPos + aimDir * 10 + Vector3.new(0, isLowTrick and -1.5 or 1.5, 0)
+        local offset = plan.low and (Config.StandOffset + 0.65) or Config.StandOffset
+        local standPos = clampHomeStandPos(shuttle.Position - plan.dir * offset, root.Position.Y)
         pcall(function()
-            char:PivotTo(CFrame.lookAt(standPos, Vector3.new(facePoint.X, standPos.Y, facePoint.Z)))
+            char:PivotTo(CFrame.lookAt(standPos, standPos + Vector3.new(plan.dir.X, 0, plan.dir.Z)))
         end)
     end
 
-    local distToBall = (shuttle.Position - root.Position).Magnitude
-    if distToBall <= Config.HitTriggerDist and (now - lastSwing >= Config.SwingCooldown) then
+    -- swing: đủ gần, đã qua SwingDelay sau lần tele, và (nếu cần đập) đang ở đúng độ cao/đỉnh nhảy
+    local dist = (shuttle.Position - root.Position).Magnitude
+    local replicated = (now - lastTele) >= Config.SwingDelay
+    local atApex = root.AssemblyLinearVelocity.Y <= 1
+    local smashReady = (not smashNeeded)
+        or heightAbove <= Config.SmashReach
+        or (atApex and hum.FloorMaterial == Enum.Material.Air)
+        or (now - plan.created) > Config.SmashTimeout
+
+    if dist <= Config.HitTriggerDist and replicated and smashReady
+        and (now - lastSwing >= Config.SwingCooldown) then
         lastSwing = now
-        swingRacket()
+        local aimWorld
+        if plan.low then
+            aimWorld = shuttle.Position + plan.dir * 14 + Vector3.new(0, -3, 0)  -- cú bỏ nhỏ sát lưới
+        else
+            aimWorld = shuttle.Position + plan.dir * Config.AimDistance + Vector3.new(0, 18, 0) -- cú đánh cao sâu
+        end
+        swingRacket(aimWorld)
+        plan = nil
     end
 end))
 
@@ -584,6 +616,7 @@ local function cleanup()
     Config.LightMode = false
     homeAnchor = nil
     netDir = nil
+    plan = nil
     applyLightMode(false)
     for _, c in ipairs(conns) do
         pcall(function() c:Disconnect() end)
