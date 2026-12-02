@@ -1,10 +1,10 @@
-local Players    = game:GetService("Players")
+local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local UIS        = game:GetService("UserInputService")
-local VIM        = game:GetService("VirtualInputManager")
-local Workspace  = game:GetService("Workspace")
-local Lighting   = game:GetService("Lighting")
-local CoreGui    = game:GetService("CoreGui")
+local UIS = game:GetService("UserInputService")
+local VIM = game:GetService("VirtualInputManager")
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+local CoreGui = game:GetService("CoreGui")
 
 if not game:IsLoaded() then game.Loaded:Wait() end
 local LP = Players.LocalPlayer
@@ -14,23 +14,23 @@ local env = (getgenv and getgenv()) or _G
 if env.RR_Cleanup then pcall(env.RR_Cleanup) end
 
 local ACCENT = Color3.fromRGB(255, 120, 190)
-local BG     = Color3.fromRGB(26, 22, 34)
-local ROW    = Color3.fromRGB(42, 36, 54)
-local OFF    = Color3.fromRGB(78, 72, 94)
-local WHITE  = Color3.new(1, 1, 1)
+local BG = Color3.fromRGB(26, 22, 34)
+local ROW = Color3.fromRGB(42, 36, 54)
+local OFF = Color3.fromRGB(78, 72, 94)
+local WHITE = Color3.new(1, 1, 1)
 
 local Config = {
-    HomeTeleHit    = false,
-    TrickShots     = true,
-    JumpSmash      = true,
-    LightMode      = false,
-    HomeRadius     = 36,
+    HomeTeleHit = false,
+    TrickShots = true,
+    JumpSmash = true,
+    LightMode = false,
+    HomeRadius = 36,
     HitTriggerDist = 13.5,
-    StandOffset    = 2.35,
+    StandOffset = 2.35,
     MinSmashHeight = 5.5,
-    TeleCooldown   = 0.16,
-    SwingCooldown  = 0.16,
-    ScanInterval   = 0.45,
+    TeleCooldown = 0.16,
+    SwingCooldown = 0.16,
+    ScanInterval = 0.45,
 }
 
 local conns = {}
@@ -47,8 +47,8 @@ local function corner(inst, r)
     return make("UICorner", { CornerRadius = r }, inst)
 end
 
-local function isTouchOrMouse(i)
-    return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType.Touch
+local function isPointerDown(i)
+    return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch
 end
 
 local function isPointerMove(i)
@@ -173,7 +173,7 @@ local function refreshShuttleCache()
 end
 
 local homeAnchor = nil
-local netDir     = nil
+local netDir = nil
 
 local function ensureHomeReference(root)
     if not homeAnchor then
@@ -247,9 +247,9 @@ end
 local TRICK_ANGLES = { -0.52, 0.52, -0.34, 0.34, -0.65, 0.65 }
 local trickStep = 0
 local lastSwing = 0
-local lastTele  = 0
-local lastJump  = 0
-local lastTick  = 0
+local lastTele = 0
+local lastJump = 0
+local lastTick = 0
 
 local function triggerJump(hum)
     local now = os.clock()
@@ -359,7 +359,7 @@ local function resolveGuiParent()
 end
 
 local guiParent = resolveGuiParent()
-for _, name in ipairs({ "RR_V8_Gui", "RR_QuickGui", "RR_FullGui", "RR_FixedGui", "RR_V9_Gui", "RR_V10_Gui" }) do
+for _, name in ipairs({ "RR_V8_Gui", "RR_QuickGui", "RR_FullGui", "RR_FixedGui", "RR_V9_Gui", "RR_V10_Gui", "RR_V10_1_Gui" }) do
     local old = guiParent:FindFirstChild(name)
     if old then pcall(function() old:Destroy() end) end
     if pgui then
@@ -369,7 +369,7 @@ for _, name in ipairs({ "RR_V8_Gui", "RR_QuickGui", "RR_FullGui", "RR_FixedGui",
 end
 
 local Gui = make("ScreenGui", {
-    Name = "RR_V10_Gui",
+    Name = "RR_V10_1_Gui",
     ResetOnSpawn = false,
     IgnoreGuiInset = true,
     DisplayOrder = 2147483647,
@@ -386,7 +386,7 @@ local Main = make("Frame", {
     BorderSizePixel = 0,
     Active = true,
     Visible = false,
-    ZIndex = 10,
+    ZIndex = 20,
 }, Gui)
 corner(Main, UDim.new(0, 10))
 make("UIStroke", { Color = ACCENT, Thickness = 1.5 }, Main)
@@ -395,12 +395,12 @@ local Title = make("TextLabel", {
     Size = UDim2.new(1, -68, 0, 34),
     Position = UDim2.fromOffset(8, 0),
     BackgroundTransparency = 1,
-    Text = "Racket Rivals V10",
+    Text = "Racket Rivals V10.1",
     TextXAlignment = Enum.TextXAlignment.Left,
     Font = Enum.Font.GothamBold,
     TextSize = 14,
     TextColor3 = ACCENT,
-    ZIndex = 11,
+    ZIndex = 21,
 }, Main)
 
 local MinBtn = make("TextButton", {
@@ -411,7 +411,7 @@ local MinBtn = make("TextButton", {
     Font = Enum.Font.GothamBold,
     TextSize = 14,
     TextColor3 = WHITE,
-    ZIndex = 12,
+    ZIndex = 22,
 }, Main)
 corner(MinBtn, UDim.new(0, 6))
 
@@ -423,19 +423,16 @@ local CloseBtn = make("TextButton", {
     Font = Enum.Font.GothamBold,
     TextSize = 12,
     TextColor3 = WHITE,
-    ZIndex = 12,
+    ZIndex = 22,
 }, Main)
 corner(CloseBtn, UDim.new(0, 6))
 
-local List = make("ScrollingFrame", {
+local List = make("Frame", {
     Position = UDim2.fromOffset(8, 38),
     Size = UDim2.new(1, -16, 1, -46),
     BackgroundTransparency = 1,
     BorderSizePixel = 0,
-    ScrollBarThickness = 3,
-    CanvasSize = UDim2.new(),
-    AutomaticCanvasSize = Enum.AutomaticSize.Y,
-    ZIndex = 11,
+    ZIndex = 21,
 }, Main)
 make("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, List)
 
@@ -443,12 +440,13 @@ local order = 0
 local function addToggle(labelText, initial, onChanged)
     order = order + 1
     local btn = make("TextButton", {
-        Size = UDim2.new(1, -4, 0, 40),
+        Size = UDim2.new(1, 0, 0, 42),
         BackgroundColor3 = ROW,
         AutoButtonColor = false,
+        Active = true,
         Text = "",
         LayoutOrder = order,
-        ZIndex = 12,
+        ZIndex = 22,
     }, List)
     corner(btn, UDim.new(0, 8))
 
@@ -461,14 +459,14 @@ local function addToggle(labelText, initial, onChanged)
         Font = Enum.Font.Gotham,
         TextSize = 12,
         TextColor3 = WHITE,
-        ZIndex = 13,
+        ZIndex = 23,
     }, btn)
 
     local pill = make("Frame", {
         Size = UDim2.fromOffset(36, 18),
         Position = UDim2.new(1, -44, 0.5, -9),
         BackgroundColor3 = initial and ACCENT or OFF,
-        ZIndex = 13,
+        ZIndex = 23,
     }, btn)
     corner(pill, UDim.new(1, 0))
 
@@ -476,17 +474,24 @@ local function addToggle(labelText, initial, onChanged)
         Size = UDim2.fromOffset(14, 14),
         Position = initial and UDim2.fromOffset(20, 2) or UDim2.fromOffset(2, 2),
         BackgroundColor3 = WHITE,
-        ZIndex = 14,
+        ZIndex = 24,
     }, pill)
     corner(knob, UDim.new(1, 0))
 
     local state = initial
-    btn.Activated:Connect(function()
+    local lastFire = 0
+    local function flip()
+        local now = os.clock()
+        if now - lastFire < 0.14 then return end
+        lastFire = now
         state = not state
         pill.BackgroundColor3 = state and ACCENT or OFF
         knob.Position = state and UDim2.fromOffset(20, 2) or UDim2.fromOffset(2, 2)
-        onChanged(state)
-    end)
+        pcall(onChanged, state)
+    end
+
+    track(btn.Activated:Connect(flip))
+    track(btn.MouseButton1Click:Connect(flip))
 end
 
 addToggle("Tele sân nhà & đánh", false, function(v)
@@ -521,7 +526,7 @@ local LogoBtn = make("TextButton", {
     TextColor3 = WHITE,
     AutoButtonColor = false,
     Active = true,
-    ZIndex = 50,
+    ZIndex = 60,
 }, Gui)
 corner(LogoBtn, UDim.new(1, 0))
 make("UIStroke", { Color = WHITE, Thickness = 2, Transparency = 0.25 }, LogoBtn)
@@ -531,7 +536,7 @@ local function toggleMenu()
         Main.Visible = false
         return
     end
-    local x, y = clampPos(LogoBtn.Position.X.Offset, LogoBtn.Position.Y.Offset + 68, MENU_W, MENU_H)
+    local x, y = clampPos(LogoBtn.Position.X.Offset + 68, LogoBtn.Position.Y.Offset, MENU_W, MENU_H)
     Main.Position = UDim2.fromOffset(x, y)
     Main.Visible = true
 end
@@ -540,9 +545,17 @@ local logoDragging = false
 local logoMoved = false
 local logoStartInput = Vector2.zero
 local logoStartPos = Vector2.zero
+local lastToggle = 0
+
+local function safeToggleMenu()
+    local now = os.clock()
+    if now - lastToggle < 0.15 then return end
+    lastToggle = now
+    toggleMenu()
+end
 
 track(LogoBtn.InputBegan:Connect(function(input)
-    if isTouchOrMouse(input) then
+    if isPointerDown(input) then
         logoDragging = true
         logoMoved = false
         logoStartInput = Vector2.new(input.Position.X, input.Position.Y)
@@ -564,13 +577,19 @@ track(UIS.InputChanged:Connect(function(input)
 end))
 
 track(UIS.InputEnded:Connect(function(input)
-    if logoDragging and isTouchOrMouse(input) then
+    if logoDragging and isPointerDown(input) then
         local wasMoved = logoMoved
         logoDragging = false
         logoMoved = false
         if not wasMoved then
-            toggleMenu()
+            safeToggleMenu()
         end
+    end
+end))
+
+track(LogoBtn.MouseButton1Click:Connect(function()
+    if not logoMoved then
+        safeToggleMenu()
     end
 end))
 
@@ -579,7 +598,7 @@ local mainStartInput = Vector2.zero
 local mainStartPos = Vector2.zero
 
 track(Title.InputBegan:Connect(function(input)
-    if isTouchOrMouse(input) then
+    if isPointerDown(input) then
         mainDragging = true
         mainStartInput = Vector2.new(input.Position.X, input.Position.Y)
         mainStartPos = Vector2.new(Main.Position.X.Offset, Main.Position.Y.Offset)
@@ -595,7 +614,7 @@ track(UIS.InputChanged:Connect(function(input)
 end))
 
 track(UIS.InputEnded:Connect(function(input)
-    if mainDragging and isTouchOrMouse(input) then
+    if mainDragging and isPointerDown(input) then
         mainDragging = false
     end
 end))
@@ -607,14 +626,14 @@ end)
 local function cleanup()
     Config.HomeTeleHit = false
     Config.LightMode = false
-            homeAnchor = nil
-        netDir = nil
-        applyLightMode(false)
-        for _, c in ipairs(conns) do
-            pcall(function() c:Disconnect() end)
-        end
-        pcall(function() Gui:Destroy() end)
+    homeAnchor = nil
+    netDir = nil
+    applyLightMode(false)
+    for _, c in ipairs(conns) do
+        pcall(function() c:Disconnect() end)
     end
+    pcall(function() Gui:Destroy() end)
+end
 
 CloseBtn.Activated:Connect(cleanup)
 env.RR_Cleanup = cleanup
