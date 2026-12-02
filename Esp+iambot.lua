@@ -43,69 +43,23 @@ local function corner(inst, r)
     return make("UICorner", { CornerRadius = r }, inst)
 end
 
-local function isPointer(i)
+local function isTouchOrMouse(i)
     return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch
 end
 
-local function isMove(i)
+local function isPointerMove(i)
     return i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType.Touch
 end
 
-local function clampToViewport(pos, size)
+local function clampPos(x, y, w, h)
     local cam = Workspace.CurrentCamera
     local vp = (cam and cam.ViewportSize) or Vector2.new(800, 600)
-    local maxX = math.max(4, vp.X - size.X - 4)
-    local maxY = math.max(4, vp.Y - size.Y - 4)
-    return UDim2.fromOffset(math.clamp(pos.X.Offset, 4, maxX), math.clamp(pos.Y.Offset, 4, maxY))
+    local maxX = math.max(4, vp.X - w - 4)
+    local maxY = math.max(4, vp.Y - h - 4)
+    return math.clamp(x, 4, maxX), math.clamp(y, 4, maxY)
 end
 
-local function makeDraggable(handle, target, onTap)
-    handle.Active = true
-    target.Active = true
-    local dragging = false
-    local moved = false
-    local startInput = Vector2.zero
-    local startPos = target.Position
-
-    track(handle.InputBegan:Connect(function(input)
-        if isPointer(input) then
-            dragging = true
-            moved = false
-            startInput = Vector2.new(input.Position.X, input.Position.Y)
-            startPos = target.Position
-
-            local endedConn
-            endedConn = input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then
-                    if endedConn then endedConn:Disconnect() end
-                    local wasMoved = moved
-                    dragging = false
-                    moved = false
-                    if not wasMoved and onTap then
-                        onTap()
-                    end
-                end
-            end)
-        end
-    end))
-
-    track(UIS.InputChanged:Connect(function(input)
-        if dragging and isMove(input) then
-            local delta = Vector2.new(input.Position.X, input.Position.Y) - startInput
-            if delta.Magnitude > 6 then
-                moved = true
-            end
-            if moved then
-                target.Position = clampToViewport(
-                    UDim2.fromOffset(startPos.X.Offset + delta.X, startPos.Y.Offset + delta.Y),
-                    target.AbsoluteSize
-                )
-            end
-        end
-    end))
-end
-
--- Giảm lag nhẹ 1 lần (không lặp quét map liên tục)
+-- Giảm lag nhẹ 1 lần (không quét map liên tục)
 local oldShadows = nil
 local oldQuality = nil
 local lightApplied = false
@@ -348,7 +302,7 @@ local function resolveGuiParent()
 end
 
 local guiParent = resolveGuiParent()
-for _, name in ipairs({ "RR_V8_Gui", "RR_QuickGui", "RR_FullGui" }) do
+for _, name in ipairs({ "RR_V8_Gui", "RR_QuickGui", "RR_FullGui", "RR_FixedGui" }) do
     local old = guiParent:FindFirstChild(name)
     if old then pcall(function() old:Destroy() end) end
     if pgui then
@@ -358,7 +312,7 @@ for _, name in ipairs({ "RR_V8_Gui", "RR_QuickGui", "RR_FullGui" }) do
 end
 
 local Gui = make("ScreenGui", {
-    Name = "RR_FullGui",
+    Name = "RR_FixedGui",
     ResetOnSpawn = false,
     IgnoreGuiInset = true,
     DisplayOrder = 2147483647,
@@ -370,11 +324,12 @@ local MENU_H = 195
 
 local Main = make("Frame", {
     Size = UDim2.fromOffset(MENU_W, MENU_H),
-    Position = UDim2.fromOffset(30, 195),
+    Position = UDim2.fromOffset(105, 120),
     BackgroundColor3 = BG,
     BorderSizePixel = 0,
     Active = true,
-    Visible = true,
+    Visible = false,
+    ZIndex = 10,
 }, Gui)
 corner(Main, UDim.new(0, 10))
 make("UIStroke", { Color = ACCENT, Thickness = 1.5 }, Main)
@@ -383,11 +338,12 @@ local Title = make("TextLabel", {
     Size = UDim2.new(1, -68, 0, 34),
     Position = UDim2.fromOffset(8, 0),
     BackgroundTransparency = 1,
-    Text = "Racket Rivals Menu",
+    Text = "Racket Rivals V8",
     TextXAlignment = Enum.TextXAlignment.Left,
     Font = Enum.Font.GothamBold,
     TextSize = 14,
     TextColor3 = ACCENT,
+    ZIndex = 11,
 }, Main)
 
 local MinBtn = make("TextButton", {
@@ -398,6 +354,7 @@ local MinBtn = make("TextButton", {
     Font = Enum.Font.GothamBold,
     TextSize = 14,
     TextColor3 = WHITE,
+    ZIndex = 12,
 }, Main)
 corner(MinBtn, UDim.new(0, 6))
 
@@ -409,6 +366,7 @@ local CloseBtn = make("TextButton", {
     Font = Enum.Font.GothamBold,
     TextSize = 12,
     TextColor3 = WHITE,
+    ZIndex = 12,
 }, Main)
 corner(CloseBtn, UDim.new(0, 6))
 
@@ -420,6 +378,7 @@ local List = make("ScrollingFrame", {
     ScrollBarThickness = 3,
     CanvasSize = UDim2.new(),
     AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    ZIndex = 11,
 }, Main)
 make("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, List)
 
@@ -432,6 +391,7 @@ local function addToggle(labelText, initial, onChanged)
         AutoButtonColor = false,
         Text = "",
         LayoutOrder = order,
+        ZIndex = 12,
     }, List)
     corner(btn, UDim.new(0, 8))
 
@@ -444,12 +404,14 @@ local function addToggle(labelText, initial, onChanged)
         Font = Enum.Font.Gotham,
         TextSize = 12,
         TextColor3 = WHITE,
+        ZIndex = 13,
     }, btn)
 
     local pill = make("Frame", {
         Size = UDim2.fromOffset(36, 18),
         Position = UDim2.new(1, -44, 0.5, -9),
         BackgroundColor3 = initial and ACCENT or OFF,
+        ZIndex = 13,
     }, btn)
     corner(pill, UDim.new(1, 0))
 
@@ -457,6 +419,7 @@ local function addToggle(labelText, initial, onChanged)
         Size = UDim2.fromOffset(14, 14),
         Position = initial and UDim2.fromOffset(20, 2) or UDim2.fromOffset(2, 2),
         BackgroundColor3 = WHITE,
+        ZIndex = 14,
     }, pill)
     corner(knob, UDim.new(1, 0))
 
@@ -482,8 +445,10 @@ addToggle("Giảm lag nhẹ (FPS)", false, function(v)
     applyLightMode(v)
 end)
 
+-- Vòng tròn RR kéo thả được + chạm để bật/tắt menu
+local LOGO_SIZE = 60
 local LogoBtn = make("TextButton", {
-    Size = UDim2.fromOffset(58, 58),
+    Size = UDim2.fromOffset(LOGO_SIZE, LOGO_SIZE),
     Position = UDim2.fromOffset(30, 125),
     BackgroundColor3 = ACCENT,
     Text = "RR",
@@ -491,6 +456,7 @@ local LogoBtn = make("TextButton", {
     TextSize = 15,
     TextColor3 = WHITE,
     AutoButtonColor = false,
+    Active = true,
     ZIndex = 50,
 }, Gui)
 corner(LogoBtn, UDim.new(1, 0))
@@ -501,20 +467,75 @@ local function toggleMenu()
         Main.Visible = false
         return
     end
-    local cam = Workspace.CurrentCamera
-    local vp = (cam and cam.ViewportSize) or Vector2.new(800, 600)
-    local p = LogoBtn.Position
-    local x = math.clamp(p.X.Offset, 8, math.max(8, vp.X - MENU_W - 8))
-    local y = p.Y.Offset + 68
-    if y + MENU_H > vp.Y - 8 then
-        y = math.max(8, p.Y.Offset - MENU_H - 8)
-    end
+    local x, y = clampPos(LogoBtn.Position.X.Offset, LogoBtn.Position.Y.Offset + 68, MENU_W, MENU_H)
     Main.Position = UDim2.fromOffset(x, y)
     Main.Visible = true
 end
 
-makeDraggable(LogoBtn, LogoBtn, toggleMenu)
-makeDraggable(Title, Main)
+local logoDragging = false
+local logoMoved = false
+local logoStartInput = Vector2.zero
+local logoStartPos = Vector2.zero
+
+track(LogoBtn.InputBegan:Connect(function(input)
+    if isTouchOrMouse(input) then
+        logoDragging = true
+        logoMoved = false
+        logoStartInput = Vector2.new(input.Position.X, input.Position.Y)
+        logoStartPos = Vector2.new(LogoBtn.Position.X.Offset, LogoBtn.Position.Y.Offset)
+    end
+end))
+
+track(UIS.InputChanged:Connect(function(input)
+    if logoDragging and isPointerMove(input) then
+        local delta = Vector2.new(input.Position.X, input.Position.Y) - logoStartInput
+        if delta.Magnitude > 8 then
+            logoMoved = true
+        end
+        if logoMoved then
+            local nx, ny = clampPos(logoStartPos.X + delta.X, logoStartPos.Y + delta.Y, LOGO_SIZE, LOGO_SIZE)
+            LogoBtn.Position = UDim2.fromOffset(nx, ny)
+        end
+    end
+end))
+
+track(UIS.InputEnded:Connect(function(input)
+    if logoDragging and isTouchOrMouse(input) then
+        local wasMoved = logoMoved
+        logoDragging = false
+        logoMoved = false
+        if not wasMoved then
+            toggleMenu()
+        end
+    end
+end))
+
+-- Kéo bảng Main bằng thanh tiêu đề
+local mainDragging = false
+local mainStartInput = Vector2.zero
+local mainStartPos = Vector2.zero
+
+track(Title.InputBegan:Connect(function(input)
+    if isTouchOrMouse(input) then
+        mainDragging = true
+        mainStartInput = Vector2.new(input.Position.X, input.Position.Y)
+        mainStartPos = Vector2.new(Main.Position.X.Offset, Main.Position.Y.Offset)
+    end
+end))
+
+track(UIS.InputChanged:Connect(function(input)
+    if mainDragging and isPointerMove(input) then
+        local delta = Vector2.new(input.Position.X, input.Position.Y) - mainStartInput
+        local nx, ny = clampPos(mainStartPos.X + delta.X, mainStartPos.Y + delta.Y, MENU_W, MENU_H)
+        Main.Position = UDim2.fromOffset(nx, ny)
+    end
+end))
+
+track(UIS.InputEnded:Connect(function(input)
+    if mainDragging and isTouchOrMouse(input) then
+        mainDragging = false
+    end
+end))
 
 MinBtn.Activated:Connect(function()
     Main.Visible = false
@@ -535,4 +556,4 @@ end
 CloseBtn.Activated:Connect(cleanup)
 env.RR_Cleanup = cleanup
 
-print("[RR_FullGui] Đã lên đầy đủ chức năng")
+print("[RacketRivals_V8_FixedUI] loaded")
