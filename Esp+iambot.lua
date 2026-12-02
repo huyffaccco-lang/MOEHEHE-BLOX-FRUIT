@@ -26,17 +26,23 @@ local Config = {
     JumpSmash = true,
     LightMode = false,
     HomeRadius = 36,
-    HitTriggerDist = 13.5,
+    HitTriggerDist = 9,
     StandOffset = 2.35,
     MinSmashHeight = 5.5,
-    TeleCooldown = 0.16,
+    TeleCooldown = 0.08,
     SwingCooldown = 0.16,
     ScanInterval = 0.45,
-    SwingDelay = 0.07,   -- chờ server nhận CFrame mới trước khi swing
+    SwingDelay = 0.03,   -- chờ server nhận CFrame mới trước khi swing
     SmashReach = 4.5,    -- cầu cao hơn root tối đa bao nhiêu studs thì mới đập
     SmashTimeout = 0.9,  -- quá thời gian này thì swing luôn, tránh kẹt
     UseMouseAim = true,
     AimDistance = 45,
+    SmashBelow = 2.0,    -- đứng thấp hơn cầu bao nhiêu studs khi đập
+    MaxAirHeight = 10,   -- bay lên tối đa cao hơn sân bao nhiêu studs
+    Lead = 0.08,         -- đoán trước vị trí cầu (giây)
+    JumpPower = 70,
+    JumpHeight = 12,
+    AimCamera = true,    -- xoay camera về hướng đánh trước khi swing
 }
 
 local conns = {}
@@ -253,6 +259,34 @@ local lastTele = 0
 local lastJump = 0
 local lastTick = 0
 local plan = nil -- { dir, low, created }
+local savedJump = nil
+
+-- game có thể để JumpPower/JumpHeight = 0 nên hum.Jump không bay lên; nâng tạm khi đang bật tele
+local function applyJumpBoost(hum)
+    if not savedJump then
+        savedJump = { hum = hum, power = hum.JumpPower, height = hum.JumpHeight, use = hum.UseJumpPower }
+    end
+    pcall(function()
+        if hum.UseJumpPower then
+            if hum.JumpPower < Config.JumpPower then hum.JumpPower = Config.JumpPower end
+        else
+            if hum.JumpHeight < Config.JumpHeight then hum.JumpHeight = Config.JumpHeight end
+        end
+    end)
+end
+
+local function restoreJump()
+    if not savedJump then return end
+    local s = savedJump
+    savedJump = nil
+    pcall(function()
+        if s.hum and s.hum.Parent then
+            s.hum.JumpPower = s.power
+            s.hum.JumpHeight = s.height
+            s.hum.UseJumpPower = s.use
+        end
+    end)
+end
 
 local function triggerJump(hum)
     local now = os.clock()
@@ -277,31 +311,40 @@ local function worldToMouse(worldPoint)
 end
 
 local function swingRacket(aimWorld)
-    if Config.UseMouseAim and aimWorld and VIM then
-        local x, y = worldToMouse(aimWorld)
-        if x then
-            local ok = pcall(function()
-                VIM:SendMouseMoveEvent(x, y, game)
-                VIM:SendMouseButtonEvent(x, y, 0, true, game, 0)
-            end)
-            if ok then
-                task.delay(0.03, function()
-                    pcall(function() VIM:SendMouseButtonEvent(x, y, 0, false, game, 0) end)
-                end)
-                return
-            end
-        end
+    -- xoay camera về hướng đánh ngay trước khi swing (game hay đọc hướng từ camera)
+    local cam = Workspace.CurrentCamera
+    if Config.AimCamera and cam and aimWorld then
+        pcall(function()
+            cam.CFrame = CFrame.lookAt(cam.CFrame.Position, aimWorld)
+        end)
     end
+
+    -- ưu tiên Tool:Activate như bản gốc (đánh trúng ổn định nhất)
     local char = LP.Character
     local tool = char and char:FindFirstChildOfClass("Tool")
     if tool then
         pcall(function() tool:Activate() end)
+        return
+    end
+
+    -- không có Tool thì mới dùng chuột ảo
+    if VIM then
+        local x, y
+        if Config.UseMouseAim and aimWorld then x, y = worldToMouse(aimWorld) end
+        if not x then x, y = 0, 0 end
+        pcall(function()
+            if Config.UseMouseAim then VIM:SendMouseMoveEvent(x, y, game) end
+            VIM:SendMouseButtonEvent(x, y, 0, true, game, 0)
+            task.delay(0.03, function()
+                pcall(function() VIM:SendMouseButtonEvent(x, y, 0, false, game, 0) end)
+            end)
+        end)
     end
 end
 
 track(RunService.Heartbeat:Connect(function()
     local now = os.clock()
-    if now - lastTick < 0.05 then return end
+    if now - lastTick < 0.03 then return end
     lastTick = now
 
     if Config.LightMode then
@@ -314,6 +357,7 @@ track(RunService.Heartbeat:Connect(function()
         homeAnchor = nil
         netDir = nil
         plan = nil
+        restoreJump()
         return
     end
 
@@ -321,9 +365,13 @@ track(RunService.Heartbeat:Connect(function()
     if not char or not hum or not root then plan = nil return end
 
     ensureHomeReference(root)
+    if Config.JumpSmash then applyJumpBoost(hum) end
 
     local shuttle = getTargetShuttle(root)
     if not shuttle then plan = nil return end
+
+    -- đoán vị trí cầu sau Lead giây để không bị đánh hụt khi cầu đang bay
+    local ballPos = shuttle.Position + shuttle.AssemblyLinearVelocity * Config.Lead
 
     -- chọn góc đúng 1 lần cho mỗi cú đánh
     if not plan then
@@ -338,36 +386,45 @@ track(RunService.Heartbeat:Connect(function()
         plan = { dir = dir, low = low, created = now }
     end
 
-    local heightAbove = shuttle.Position.Y - root.Position.Y
-    local smashNeeded = Config.JumpSmash and heightAbove >= Config.MinSmashHeight
-    if smashNeeded then triggerJump(hum) end
+    -- đập: cầu cao hơn mặt sân MinSmashHeight thì bay lên tới độ cao cầu (bay thật bằng tele Y)
+    local groundY = homeAnchor.Y
+    local smashNeeded = Config.JumpSmash and (ballPos.Y - groundY) >= Config.MinSmashHeight
+    local targetY = root.Position.Y
+    if smashNeeded then
+        targetY = math.min(ballPos.Y - Config.SmashBelow, groundY + Config.MaxAirHeight)
+        targetY = math.max(targetY, groundY)
+        triggerJump(hum)
+    end
 
     if now - lastTele >= Config.TeleCooldown then
         lastTele = now
         local offset = plan.low and (Config.StandOffset + 0.65) or Config.StandOffset
-        local standPos = clampHomeStandPos(shuttle.Position - plan.dir * offset, root.Position.Y)
+        local standPos = clampHomeStandPos(ballPos - plan.dir * offset, targetY)
         pcall(function()
             char:PivotTo(CFrame.lookAt(standPos, standPos + Vector3.new(plan.dir.X, 0, plan.dir.Z)))
+            if smashNeeded then
+                local v = root.AssemblyLinearVelocity
+                root.AssemblyLinearVelocity = Vector3.new(v.X, 0, v.Z) -- giữ lơ lửng ở độ cao đập
+            end
         end)
     end
 
-    -- swing: đủ gần, đã qua SwingDelay sau lần tele, và (nếu cần đập) đang ở đúng độ cao/đỉnh nhảy
-    local dist = (shuttle.Position - root.Position).Magnitude
+    local dist = (ballPos - root.Position).Magnitude
     local replicated = (now - lastTele) >= Config.SwingDelay
-    local atApex = root.AssemblyLinearVelocity.Y <= 1
     local smashReady = (not smashNeeded)
-        or heightAbove <= Config.SmashReach
-        or (atApex and hum.FloorMaterial == Enum.Material.Air)
+        or math.abs(ballPos.Y - root.Position.Y) <= Config.SmashReach
         or (now - plan.created) > Config.SmashTimeout
 
     if dist <= Config.HitTriggerDist and replicated and smashReady
         and (now - lastSwing >= Config.SwingCooldown) then
         lastSwing = now
         local aimWorld
-        if plan.low then
-            aimWorld = shuttle.Position + plan.dir * 14 + Vector3.new(0, -3, 0)  -- cú bỏ nhỏ sát lưới
+        if smashNeeded then
+            aimWorld = ballPos + plan.dir * 30 + Vector3.new(0, -14, 0) -- đập chúi xuống
+        elseif plan.low then
+            aimWorld = ballPos + plan.dir * 14 + Vector3.new(0, -3, 0)  -- bỏ nhỏ sát lưới
         else
-            aimWorld = shuttle.Position + plan.dir * Config.AimDistance + Vector3.new(0, 18, 0) -- cú đánh cao sâu
+            aimWorld = ballPos + plan.dir * Config.AimDistance + Vector3.new(0, 4, 0) -- đánh phẳng, không lốp cao
         end
         swingRacket(aimWorld)
         plan = nil
@@ -617,6 +674,7 @@ local function cleanup()
     homeAnchor = nil
     netDir = nil
     plan = nil
+    restoreJump()
     applyLightMode(false)
     for _, c in ipairs(conns) do
         pcall(function() c:Disconnect() end)
