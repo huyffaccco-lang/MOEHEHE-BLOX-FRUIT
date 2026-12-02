@@ -47,12 +47,8 @@ local function corner(inst, r)
     return make("UICorner", { CornerRadius = r }, inst)
 end
 
-local function isPointerDown(i)
-    return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch
-end
-
-local function isPointerMove(i)
-    return i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType.Touch
+local function isTouch(i)
+    return i.UserInputType == Enum.UserInputType.Touch
 end
 
 local function clampPos(x, y, w, h)
@@ -359,7 +355,7 @@ local function resolveGuiParent()
 end
 
 local guiParent = resolveGuiParent()
-for _, name in ipairs({ "RR_V8_Gui", "RR_QuickGui", "RR_FullGui", "RR_FixedGui", "RR_V9_Gui", "RR_V10_Gui", "RR_V10_1_Gui" }) do
+for _, name in ipairs({ "RR_V8_Gui", "RR_QuickGui", "RR_FullGui", "RR_FixedGui", "RR_V9_Gui", "RR_V10_Gui", "RR_V10_1_Gui", "RR_V11_Gui" }) do
     local old = guiParent:FindFirstChild(name)
     if old then pcall(function() old:Destroy() end) end
     if pgui then
@@ -369,7 +365,7 @@ for _, name in ipairs({ "RR_V8_Gui", "RR_QuickGui", "RR_FullGui", "RR_FixedGui",
 end
 
 local Gui = make("ScreenGui", {
-    Name = "RR_V10_1_Gui",
+    Name = "RR_V11_Gui",
     ResetOnSpawn = false,
     IgnoreGuiInset = true,
     DisplayOrder = 2147483647,
@@ -395,7 +391,7 @@ local Title = make("TextLabel", {
     Size = UDim2.new(1, -68, 0, 34),
     Position = UDim2.fromOffset(8, 0),
     BackgroundTransparency = 1,
-    Text = "Racket Rivals V10.1",
+    Text = "Racket Rivals V11",
     TextXAlignment = Enum.TextXAlignment.Left,
     Font = Enum.Font.GothamBold,
     TextSize = 14,
@@ -491,7 +487,6 @@ local function addToggle(labelText, initial, onChanged)
     end
 
     track(btn.Activated:Connect(flip))
-    track(btn.MouseButton1Click:Connect(flip))
 end
 
 addToggle("Tele sân nhà & đánh", false, function(v)
@@ -541,12 +536,35 @@ local function toggleMenu()
     Main.Visible = true
 end
 
-local logoDragging = false
-local logoMoved = false
-local logoStartInput = Vector2.zero
-local logoStartPos = Vector2.zero
-local lastToggle = 0
+local function makeDraggable(handle, target, onClick, w, h)
+    local dragging, moved, dragStart, startPos = false, false, nil, nil
+    track(handle.InputBegan:Connect(function(input)
+        if isTouch(input) then
+            dragging, moved = true, false
+            dragStart = Vector2.new(input.Position.X, input.Position.Y)
+            startPos = Vector2.new(target.Position.X.Offset, target.Position.Y.Offset)
+            local c; c = input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    c:Disconnect()
+                    dragging = false
+                    if not moved and onClick then onClick() end
+                end
+            end)
+        end
+    end))
+    track(UIS.InputChanged:Connect(function(input)
+        if dragging and isTouch(input) then
+            local delta = Vector2.new(input.Position.X, input.Position.Y) - dragStart
+            if delta.Magnitude > 8 then moved = true end
+            if moved then
+                local nx, ny = clampPos(startPos.X + delta.X, startPos.Y + delta.Y, w, h)
+                target.Position = UDim2.fromOffset(nx, ny)
+            end
+        end
+    end))
+end
 
+local lastToggle = 0
 local function safeToggleMenu()
     local now = os.clock()
     if now - lastToggle < 0.15 then return end
@@ -554,70 +572,8 @@ local function safeToggleMenu()
     toggleMenu()
 end
 
-track(LogoBtn.InputBegan:Connect(function(input)
-    if isPointerDown(input) then
-        logoDragging = true
-        logoMoved = false
-        logoStartInput = Vector2.new(input.Position.X, input.Position.Y)
-        logoStartPos = Vector2.new(LogoBtn.Position.X.Offset, LogoBtn.Position.Y.Offset)
-    end
-end))
-
-track(UIS.InputChanged:Connect(function(input)
-    if logoDragging and isPointerMove(input) then
-        local delta = Vector2.new(input.Position.X, input.Position.Y) - logoStartInput
-        if delta.Magnitude > 8 then
-            logoMoved = true
-        end
-        if logoMoved then
-            local nx, ny = clampPos(logoStartPos.X + delta.X, logoStartPos.Y + delta.Y, LOGO_SIZE, LOGO_SIZE)
-            LogoBtn.Position = UDim2.fromOffset(nx, ny)
-        end
-    end
-end))
-
-track(UIS.InputEnded:Connect(function(input)
-    if logoDragging and isPointerDown(input) then
-        local wasMoved = logoMoved
-        logoDragging = false
-        logoMoved = false
-        if not wasMoved then
-            safeToggleMenu()
-        end
-    end
-end))
-
-track(LogoBtn.MouseButton1Click:Connect(function()
-    if not logoMoved then
-        safeToggleMenu()
-    end
-end))
-
-local mainDragging = false
-local mainStartInput = Vector2.zero
-local mainStartPos = Vector2.zero
-
-track(Title.InputBegan:Connect(function(input)
-    if isPointerDown(input) then
-        mainDragging = true
-        mainStartInput = Vector2.new(input.Position.X, input.Position.Y)
-        mainStartPos = Vector2.new(Main.Position.X.Offset, Main.Position.Y.Offset)
-    end
-end))
-
-track(UIS.InputChanged:Connect(function(input)
-    if mainDragging and isPointerMove(input) then
-        local delta = Vector2.new(input.Position.X, input.Position.Y) - mainStartInput
-        local nx, ny = clampPos(mainStartPos.X + delta.X, mainStartPos.Y + delta.Y, MENU_W, MENU_H)
-        Main.Position = UDim2.fromOffset(nx, ny)
-    end
-end))
-
-track(UIS.InputEnded:Connect(function(input)
-    if mainDragging and isPointerDown(input) then
-        mainDragging = false
-    end
-end))
+makeDraggable(LogoBtn, LogoBtn, safeToggleMenu, LOGO_SIZE, LOGO_SIZE)
+makeDraggable(Title, Main, nil, MENU_W, MENU_H)
 
 MinBtn.Activated:Connect(function()
     Main.Visible = false
