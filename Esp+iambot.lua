@@ -21,12 +21,16 @@ local WHITE  = Color3.new(1, 1, 1)
 
 local Config = {
     HomeTeleHit    = false,
+    TrickShots     = true,
+    JumpSmash      = true,
     LightMode      = false,
     HomeRadius     = 36,
     HitTriggerDist = 13.5,
-    StandOffset    = 2.4,
-    TeleCooldown   = 0.07,
-    SwingCooldown  = 0.08,
+    StandOffset    = 2.35,
+    MinSmashHeight = 5.5,
+    TeleCooldown   = 0.16,
+    SwingCooldown  = 0.16,
+    ScanInterval   = 0.45,
 }
 
 local conns = {}
@@ -44,7 +48,7 @@ local function corner(inst, r)
 end
 
 local function isTouchOrMouse(i)
-    return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch
+    return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType.Touch
 end
 
 local function isPointerMove(i)
@@ -59,44 +63,55 @@ local function clampPos(x, y, w, h)
     return math.clamp(x, 4, maxX), math.clamp(y, 4, maxY)
 end
 
--- Giảm lag nhẹ 1 lần (không quét map liên tục)
 local oldShadows = nil
-local oldQuality = nil
+local oldFogEnd = nil
 local lightApplied = false
+local disabledEffects = {}
+local lastSweep = 0
 
 local function applyLightMode(enable)
     if enable then
-        if lightApplied then return end
-        lightApplied = true
-        pcall(function()
-            oldShadows = Lighting.GlobalShadows
-            Lighting.GlobalShadows = false
-        end)
-        pcall(function()
-            if settings then
-                local rs = settings():FindFirstChildOfClass("RenderSettings")
-                if rs then
-                    oldQuality = rs.QualityLevel
-                    rs.QualityLevel = Enum.QualityLevel.QualityLevel01
+        if not lightApplied then
+            lightApplied = true
+            pcall(function()
+                oldShadows = Lighting.GlobalShadows
+                oldFogEnd = Lighting.FogEnd
+                Lighting.GlobalShadows = false
+                Lighting.FogEnd = 100000
+            end)
+        end
+        local now = os.clock()
+        if now - lastSweep >= 8 then
+            lastSweep = now
+            local count = 0
+            for _, obj in ipairs(Workspace:GetChildren()) do
+                if obj ~= LP.Character then
+                    for _, desc in ipairs(obj:GetDescendants()) do
+                        count = count + 1
+                        if count > 450 then break end
+                        if (desc:IsA("ParticleEmitter") or desc:IsA("Trail")) and desc.Enabled then
+                            desc.Enabled = false
+                            disabledEffects[#disabledEffects + 1] = desc
+                        end
+                    end
                 end
+                if count > 450 then break end
             end
-        end)
+        end
     else
         if not lightApplied then return end
         lightApplied = false
         pcall(function()
-            if oldShadows ~= nil then
-                Lighting.GlobalShadows = oldShadows
-            end
+            if oldShadows ~= nil then Lighting.GlobalShadows = oldShadows end
+            if oldFogEnd ~= nil then Lighting.FogEnd = oldFogEnd end
         end)
-        pcall(function()
-            if settings and oldQuality then
-                local rs = settings():FindFirstChildOfClass("RenderSettings")
-                if rs then
-                    rs.QualityLevel = oldQuality
-                end
+        for i = #disabledEffects, 1, -1 do
+            local eff = disabledEffects[i]
+            if eff and eff.Parent then
+                pcall(function() eff.Enabled = true end)
             end
-        end)
+            disabledEffects[i] = nil
+        end
     end
 end
 
@@ -133,21 +148,24 @@ local lastScan = 0
 local function refreshShuttleCache()
     table.clear(cachedShuttles)
     for _, obj in ipairs(Workspace:GetChildren()) do
-        if isShuttleInst(obj) then
-            if obj:IsA("BasePart") then
-                cachedShuttles[#cachedShuttles + 1] = obj
-            elseif obj:IsA("Model") then
-                local p = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
-                if p then cachedShuttles[#cachedShuttles + 1] = p end
-            end
-        end
-        for _, desc in ipairs(obj:GetDescendants()) do
-            if (desc:IsA("BasePart") or desc:IsA("Model")) and isShuttleInst(desc) then
-                if desc:IsA("BasePart") then
-                    cachedShuttles[#cachedShuttles + 1] = desc
-                else
-                    local p = desc.PrimaryPart or desc:FindFirstChildWhichIsA("BasePart", true)
+        if obj ~= LP.Character then
+            if isShuttleInst(obj) then
+                if obj:IsA("BasePart") then
+                    cachedShuttles[#cachedShuttles + 1] = obj
+                elseif obj:IsA("Model") then
+                    local p = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
                     if p then cachedShuttles[#cachedShuttles + 1] = p end
+                end
+            else
+                for _, child in ipairs(obj:GetChildren()) do
+                    if (child:IsA("BasePart") or child:IsA("Model")) and isShuttleInst(child) then
+                        if child:IsA("BasePart") then
+                            cachedShuttles[#cachedShuttles + 1] = child
+                        else
+                            local p = child.PrimaryPart or child:FindFirstChildWhichIsA("BasePart", true)
+                            if p then cachedShuttles[#cachedShuttles + 1] = p end
+                        end
+                    end
                 end
             end
         end
@@ -198,7 +216,7 @@ end
 
 local function getTargetShuttle(root)
     local now = os.clock()
-    if now - lastScan >= 0.15 or #cachedShuttles == 0 then
+    if now - lastScan >= Config.ScanInterval or #cachedShuttles == 0 then
         lastScan = now
         refreshShuttleCache()
     end
@@ -213,7 +231,7 @@ local function getTargetShuttle(root)
             if isInHomeSide(p.Position) then
                 local dMe = (p.Position - root.Position).Magnitude
                 local dHome = (p.Position - ref).Magnitude
-                local score = dMe * 0.7 + dHome * 0.3
+                local score = dMe * 0.75 + dHome * 0.25
                 if score < bestScore then
                     bestScore = score
                     best = p
@@ -226,30 +244,55 @@ local function getTargetShuttle(root)
     return best
 end
 
+local TRICK_ANGLES = { -0.52, 0.52, -0.34, 0.34, -0.65, 0.65 }
+local trickStep = 0
 local lastSwing = 0
 local lastTele  = 0
+local lastJump  = 0
+local lastTick  = 0
 
-local function swingRacket()
-    local char = LP.Character
-    local tool = char and char:FindFirstChildOfClass("Tool")
-    if tool then
-        pcall(function() tool:Activate() end)
-    end
+local function triggerJump(hum)
+    local now = os.clock()
+    if now - lastJump < 0.42 then return end
+    lastJump = now
     pcall(function()
-        if VIM then
-            VIM:SendMouseButtonEvent(0, 0, 0, true, game, 0)
-            task.delay(0.025, function()
-                pcall(function()
-                    VIM:SendMouseButtonEvent(0, 0, 0, false, game, 0)
-                end)
-            end)
-        elseif mouse1click then
-            mouse1click()
+        hum.Jump = true
+        if hum:GetState() ~= Enum.HumanoidStateType.Jumping and hum:GetState() ~= Enum.HumanoidStateType.Freefall then
+            hum:ChangeState(Enum.HumanoidStateType.Jumping)
         end
     end)
 end
 
+local function swingRacket()
+    local char = LP.Character
+    local tool = char and char:FindFirstChildOfClass("Tool")
+    local activatedTool = false
+    if tool then
+        activatedTool = pcall(function() tool:Activate() end)
+    end
+    if not activatedTool and VIM then
+        pcall(function()
+            VIM:SendMouseButtonEvent(0, 0, 0, true, game, 0)
+            task.delay(0.02, function()
+                pcall(function()
+                    VIM:SendMouseButtonEvent(0, 0, 0, false, game, 0)
+                end)
+            end)
+        end)
+    end
+end
+
 track(RunService.Heartbeat:Connect(function()
+    local now = os.clock()
+    if now - lastTick < 0.05 then return end
+    lastTick = now
+
+    if Config.LightMode then
+        applyLightMode(true)
+    elseif lightApplied then
+        applyLightMode(false)
+    end
+
     if not Config.HomeTeleHit then
         homeAnchor = nil
         netDir = nil
@@ -264,19 +307,33 @@ track(RunService.Heartbeat:Connect(function()
     local shuttle = getTargetShuttle(root)
     if not shuttle then return end
 
-    local now = os.clock()
-    local aimDir = netDir or Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
-    if aimDir.Magnitude < 0.05 then
-        aimDir = Vector3.new(0, 0, -1)
+    local baseDir = netDir or Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
+    if baseDir.Magnitude < 0.05 then
+        baseDir = Vector3.new(0, 0, -1)
     else
-        aimDir = aimDir.Unit
+        baseDir = baseDir.Unit
+    end
+
+    local aimDir = baseDir
+    local isLowTrick = false
+    if Config.TrickShots then
+        trickStep = (trickStep % #TRICK_ANGLES) + 1
+        local ang = TRICK_ANGLES[trickStep]
+        aimDir = CFrame.fromAxisAngle(Vector3.yAxis, ang):VectorToWorldSpace(baseDir).Unit
+        isLowTrick = (trickStep % 3 == 0)
+    end
+
+    local ballHeightAboveMe = shuttle.Position.Y - root.Position.Y
+    if Config.JumpSmash and ballHeightAboveMe >= Config.MinSmashHeight then
+        triggerJump(hum)
     end
 
     if now - lastTele >= Config.TeleCooldown then
         lastTele = now
-        local standRaw = shuttle.Position - aimDir * Config.StandOffset
+        local offset = isLowTrick and (Config.StandOffset + 0.65) or Config.StandOffset
+        local standRaw = shuttle.Position - aimDir * offset
         local standPos = clampHomeStandPos(standRaw, root.Position.Y)
-        local facePoint = standPos + aimDir * 10
+        local facePoint = standPos + aimDir * 10 + Vector3.new(0, isLowTrick and -1.5 or 1.5, 0)
         pcall(function()
             char:PivotTo(CFrame.lookAt(standPos, Vector3.new(facePoint.X, standPos.Y, facePoint.Z)))
         end)
@@ -302,7 +359,7 @@ local function resolveGuiParent()
 end
 
 local guiParent = resolveGuiParent()
-for _, name in ipairs({ "RR_V8_Gui", "RR_QuickGui", "RR_FullGui", "RR_FixedGui" }) do
+for _, name in ipairs({ "RR_V8_Gui", "RR_QuickGui", "RR_FullGui", "RR_FixedGui", "RR_V9_Gui", "RR_V10_Gui" }) do
     local old = guiParent:FindFirstChild(name)
     if old then pcall(function() old:Destroy() end) end
     if pgui then
@@ -312,19 +369,19 @@ for _, name in ipairs({ "RR_V8_Gui", "RR_QuickGui", "RR_FullGui", "RR_FixedGui" 
 end
 
 local Gui = make("ScreenGui", {
-    Name = "RR_FixedGui",
+    Name = "RR_V10_Gui",
     ResetOnSpawn = false,
     IgnoreGuiInset = true,
     DisplayOrder = 2147483647,
     ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 }, guiParent)
 
-local MENU_W = 265
-local MENU_H = 195
+local MENU_W = 270
+local MENU_H = 250
 
 local Main = make("Frame", {
     Size = UDim2.fromOffset(MENU_W, MENU_H),
-    Position = UDim2.fromOffset(105, 120),
+    Position = UDim2.fromOffset(105, 110),
     BackgroundColor3 = BG,
     BorderSizePixel = 0,
     Active = true,
@@ -338,7 +395,7 @@ local Title = make("TextLabel", {
     Size = UDim2.new(1, -68, 0, 34),
     Position = UDim2.fromOffset(8, 0),
     BackgroundTransparency = 1,
-    Text = "Racket Rivals V8",
+    Text = "Racket Rivals V10",
     TextXAlignment = Enum.TextXAlignment.Left,
     Font = Enum.Font.GothamBold,
     TextSize = 14,
@@ -386,7 +443,7 @@ local order = 0
 local function addToggle(labelText, initial, onChanged)
     order = order + 1
     local btn = make("TextButton", {
-        Size = UDim2.new(1, -4, 0, 42),
+        Size = UDim2.new(1, -4, 0, 40),
         BackgroundColor3 = ROW,
         AutoButtonColor = false,
         Text = "",
@@ -432,7 +489,7 @@ local function addToggle(labelText, initial, onChanged)
     end)
 end
 
-addToggle("Tele sân nhà & đánh qua", false, function(v)
+addToggle("Tele sân nhà & đánh", false, function(v)
     Config.HomeTeleHit = v
     if not v then
         homeAnchor = nil
@@ -440,12 +497,19 @@ addToggle("Tele sân nhà & đánh qua", false, function(v)
     end
 end)
 
+addToggle("Đánh ảo & cầu thấp/cao", true, function(v)
+    Config.TrickShots = v
+end)
+
+addToggle("Nhảy đập khi cầu cao", true, function(v)
+    Config.JumpSmash = v
+end)
+
 addToggle("Giảm lag nhẹ (FPS)", false, function(v)
     Config.LightMode = v
     applyLightMode(v)
 end)
 
--- Vòng tròn RR kéo thả được + chạm để bật/tắt menu
 local LOGO_SIZE = 60
 local LogoBtn = make("TextButton", {
     Size = UDim2.fromOffset(LOGO_SIZE, LOGO_SIZE),
@@ -510,7 +574,6 @@ track(UIS.InputEnded:Connect(function(input)
     end
 end))
 
--- Kéo bảng Main bằng thanh tiêu đề
 local mainDragging = false
 local mainStartInput = Vector2.zero
 local mainStartPos = Vector2.zero
@@ -544,16 +607,14 @@ end)
 local function cleanup()
     Config.HomeTeleHit = false
     Config.LightMode = false
-    homeAnchor = nil
-    netDir = nil
-    applyLightMode(false)
-    for _, c in ipairs(conns) do
-        pcall(function() c:Disconnect() end)
+            homeAnchor = nil
+        netDir = nil
+        applyLightMode(false)
+        for _, c in ipairs(conns) do
+            pcall(function() c:Disconnect() end)
+        end
+        pcall(function() Gui:Destroy() end)
     end
-    pcall(function() Gui:Destroy() end)
-end
 
 CloseBtn.Activated:Connect(cleanup)
 env.RR_Cleanup = cleanup
-
-print("[RacketRivals_V8_FixedUI] loaded")
