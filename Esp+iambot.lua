@@ -21,28 +21,37 @@ local OFF = Color3.fromRGB(78, 72, 94)
 local WHITE = Color3.new(1, 1, 1)
 
 local Config = {
+    -- bật/tắt (hai chức năng độc lập nhau)
     HomeTeleHit = false,
+    FlySmash = false,
     TrickShots = true,
-    JumpSmash = true,
     LightMode = false,
+
+    -- tele & đánh
     HomeRadius = 36,
     HitTriggerDist = 9,
     StandOffset = 2.35,
-    MinSmashHeight = 5.5,
     TeleCooldown = 0.08,
     SwingCooldown = 0.16,
-    ScanInterval = 0.45,
-    SwingDelay = 0.03,   -- chờ server nhận CFrame mới trước khi swing
-    SmashReach = 4.5,    -- cầu cao hơn root tối đa bao nhiêu studs thì mới đập
-    SmashTimeout = 0.9,  -- quá thời gian này thì swing luôn, tránh kẹt
-    UseMouseAim = true,
+    SwingDelay = 0.03,
+    ScanInterval = 0.25,
+    Lead = 0.08,          -- đoán trước vị trí cầu (giây)
     AimDistance = 45,
-    SmashBelow = 2.0,    -- đứng thấp hơn cầu bao nhiêu studs khi đập
-    MaxAirHeight = 10,   -- bay lên tối đa cao hơn sân bao nhiêu studs
-    Lead = 0.08,         -- đoán trước vị trí cầu (giây)
-    JumpPower = 70,
-    JumpHeight = 12,
-    AimCamera = true,    -- xoay camera về hướng đánh trước khi swing
+    UseMouseAim = true,   -- chỉ dùng khi không cầm Tool
+    AimCamera = true,     -- xoay camera về hướng đánh ngay trước khi swing
+
+    -- bay đập (chỉ bên sân mình)
+    FlyMinHeight = 5.5,   -- cầu cao hơn mặt sân bao nhiêu studs thì bay lên đập
+    FlyMaxHeight = 14,    -- bay tối đa cao hơn mặt sân bao nhiêu studs
+    FlyOffsetY = 0.5,     -- đứng cao hơn cầu bao nhiêu studs để đập chúi xuống
+    FlyReach = 22,        -- cầu cách mình tối đa bao nhiêu studs (ngang) thì mới bay
+    FlyNetLimit = 10,     -- tối đa bao nhiêu studs phía trước điểm gốc (không qua lưới). Chỉnh theo sân
+    FlyLerp = 0.45,       -- 0..1, càng lớn bay càng nhanh/cứng
+    SmashLandDist = 34,   -- điểm rơi nhắm cách điểm gốc bao nhiêu studs về phía đối thủ
+    ForceDrive = true,    -- ép cầu lao xuống điểm rơi sau khi đập (chỉ có tác dụng nếu máy mình giữ quyền vật lý của cầu)
+    DriveSpeed = 95,
+    DriveDelay = 0.06,
+    DriveTime = 0.35,
 }
 
 local conns = {}
@@ -180,8 +189,10 @@ local function refreshShuttleCache()
     end
 end
 
-local homeAnchor = nil
-local netDir = nil
+local homeAnchor = nil   -- vị trí gốc lúc bật chức năng
+local netDir = nil       -- hướng nhìn lúc bật = hướng về lưới/đối thủ (nhớ quay mặt về lưới khi bật)
+local homeGroundY = nil  -- độ cao root khi đứng trên sân
+local homeFloorY = nil   -- độ cao mặt sân
 
 local function ensureHomeReference(root)
     if not homeAnchor then
@@ -190,6 +201,21 @@ local function ensureHomeReference(root)
         local flat = Vector3.new(lv.X, 0, lv.Z)
         netDir = flat.Magnitude > 0.05 and flat.Unit or Vector3.new(0, 0, -1)
     end
+end
+
+local function computeGround(char, hum, root)
+    local ok, floorY, rootY = pcall(function()
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = { char }
+        local res = Workspace:Raycast(root.Position, Vector3.new(0, -60, 0), params)
+        if res then
+            return res.Position.Y, res.Position.Y + hum.HipHeight + root.Size.Y / 2
+        end
+        return nil
+    end)
+    if ok and floorY then return floorY, rootY end
+    return root.Position.Y - 3, root.Position.Y
 end
 
 local function isInHomeSide(pos)
@@ -204,7 +230,7 @@ local function isInHomeSide(pos)
     return true
 end
 
-local function clampHomeStandPos(pos, yPos)
+local function clampHomeStandPos(pos, yPos, netLimit)
     if not homeAnchor then
         return Vector3.new(pos.X, yPos, pos.Z)
     end
@@ -213,7 +239,7 @@ local function clampHomeStandPos(pos, yPos)
         flat = flat.Unit * Config.HomeRadius
     end
     if netDir then
-        local maxNet = Config.HomeRadius * 0.5
+        local maxNet = netLimit or (Config.HomeRadius * 0.5)
         local proj = flat:Dot(netDir)
         if proj > maxNet then
             flat = flat - netDir * (proj - maxNet)
@@ -256,50 +282,16 @@ local TRICK_ANGLES = { -0.52, 0.52, -0.34, 0.34, -0.65, 0.65 }
 local trickStep = 0
 local lastSwing = 0
 local lastTele = 0
-local lastJump = 0
-local lastTick = 0
+local lastLight = 0
+local lastStatus = 0
 local plan = nil -- { dir, low, created }
-local savedJump = nil
-
--- game có thể để JumpPower/JumpHeight = 0 nên hum.Jump không bay lên; nâng tạm khi đang bật tele
-local function applyJumpBoost(hum)
-    if not savedJump then
-        savedJump = { hum = hum, power = hum.JumpPower, height = hum.JumpHeight, use = hum.UseJumpPower }
-    end
-    pcall(function()
-        if hum.UseJumpPower then
-            if hum.JumpPower < Config.JumpPower then hum.JumpPower = Config.JumpPower end
-        else
-            if hum.JumpHeight < Config.JumpHeight then hum.JumpHeight = Config.JumpHeight end
-        end
-    end)
-end
-
-local function restoreJump()
-    if not savedJump then return end
-    local s = savedJump
-    savedJump = nil
-    pcall(function()
-        if s.hum and s.hum.Parent then
-            s.hum.JumpPower = s.power
-            s.hum.JumpHeight = s.height
-            s.hum.UseJumpPower = s.use
-        end
-    end)
-end
-
-local function triggerJump(hum)
-    local now = os.clock()
-    if now - lastJump < 0.42 then return end
-    lastJump = now
-    pcall(function()
-        hum.Jump = true
-        local st = hum:GetState()
-        if st ~= Enum.HumanoidStateType.Jumping and st ~= Enum.HumanoidStateType.Freefall then
-            hum:ChangeState(Enum.HumanoidStateType.Jumping)
-        end
-    end)
-end
+local wasFlying = false
+local flyStart = 0
+local driveToken = 0
+local statusText = "tắt"
+local lastErr = nil
+local lastErrTime = 0
+local statusLabel = nil
 
 local function worldToMouse(worldPoint)
     local cam = Workspace.CurrentCamera
@@ -311,7 +303,6 @@ local function worldToMouse(worldPoint)
 end
 
 local function swingRacket(aimWorld)
-    -- xoay camera về hướng đánh ngay trước khi swing (game hay đọc hướng từ camera)
     local cam = Workspace.CurrentCamera
     if Config.AimCamera and cam and aimWorld then
         pcall(function()
@@ -319,7 +310,6 @@ local function swingRacket(aimWorld)
         end)
     end
 
-    -- ưu tiên Tool:Activate như bản gốc (đánh trúng ổn định nhất)
     local char = LP.Character
     local tool = char and char:FindFirstChildOfClass("Tool")
     if tool then
@@ -327,7 +317,6 @@ local function swingRacket(aimWorld)
         return
     end
 
-    -- không có Tool thì mới dùng chuột ảo
     if VIM then
         local x, y
         if Config.UseMouseAim and aimWorld then x, y = worldToMouse(aimWorld) end
@@ -342,36 +331,62 @@ local function swingRacket(aimWorld)
     end
 end
 
-track(RunService.Heartbeat:Connect(function()
-    local now = os.clock()
-    if now - lastTick < 0.03 then return end
-    lastTick = now
+-- ép cầu lao xuống điểm rơi (chỉ ăn nếu client mình có quyền vật lý của cầu)
+local function driveBall(part, target)
+    driveToken = driveToken + 1
+    local token = driveToken
+    task.spawn(function()
+        task.wait(Config.DriveDelay)
+        local t0 = os.clock()
+        while token == driveToken and (os.clock() - t0) < Config.DriveTime and part and part.Parent do
+            local d = target - part.Position
+            if d.Magnitude < 2 then break end
+            pcall(function() part.AssemblyLinearVelocity = d.Unit * Config.DriveSpeed end)
+            RunService.Heartbeat:Wait()
+        end
+    end)
+end
 
-    if Config.LightMode then
-        applyLightMode(true)
-    elseif lightApplied then
-        applyLightMode(false)
-    end
+local function resetState()
+    homeAnchor = nil
+    netDir = nil
+    homeGroundY = nil
+    homeFloorY = nil
+    plan = nil
+    wasFlying = false
+end
 
-    if not Config.HomeTeleHit then
-        homeAnchor = nil
-        netDir = nil
-        plan = nil
-        restoreJump()
+local function step(now)
+    if not (Config.HomeTeleHit or Config.FlySmash) then
+        if homeAnchor then resetState() end
+        statusText = "tắt"
         return
     end
 
     local char, hum, root = getCharParts()
-    if not char or not hum or not root then plan = nil return end
+    if not char then
+        plan = nil
+        statusText = "chưa có nhân vật"
+        return
+    end
 
     ensureHomeReference(root)
-    if Config.JumpSmash then applyJumpBoost(hum) end
+    if not homeGroundY then
+        homeFloorY, homeGroundY = computeGround(char, hum, root)
+    end
 
     local shuttle = getTargetShuttle(root)
-    if not shuttle then plan = nil return end
+    if not shuttle then
+        plan = nil
+        wasFlying = false
+        statusText = "không thấy cầu bên sân nhà"
+        return
+    end
 
-    -- đoán vị trí cầu sau Lead giây để không bị đánh hụt khi cầu đang bay
     local ballPos = shuttle.Position + shuttle.AssemblyLinearVelocity * Config.Lead
+    local ballH = ballPos.Y - homeGroundY
+    local rootPos = root.Position
+    local horizD = Vector3.new(ballPos.X - rootPos.X, 0, ballPos.Z - rootPos.Z).Magnitude
 
     -- chọn góc đúng 1 lần cho mỗi cú đánh
     if not plan then
@@ -386,50 +401,103 @@ track(RunService.Heartbeat:Connect(function()
         plan = { dir = dir, low = low, created = now }
     end
 
-    -- đập: cầu cao hơn mặt sân MinSmashHeight thì bay lên tới độ cao cầu (bay thật bằng tele Y)
-    local groundY = homeAnchor.Y
-    local smashNeeded = Config.JumpSmash and (ballPos.Y - groundY) >= Config.MinSmashHeight
-    local targetY = root.Position.Y
-    if smashNeeded then
-        targetY = math.min(ballPos.Y - Config.SmashBelow, groundY + Config.MaxAirHeight)
-        targetY = math.max(targetY, groundY)
-        triggerJump(hum)
+    local flying = Config.FlySmash and ballH >= Config.FlyMinHeight and horizD <= Config.FlyReach
+    local offset = plan.low and (Config.StandOffset + 0.65) or Config.StandOffset
+    local faceDir = Vector3.new(plan.dir.X, 0, plan.dir.Z)
+    if faceDir.Magnitude < 0.01 then faceDir = Vector3.new(0, 0, -1) end
+
+    -- điểm rơi bên sân đối thủ (dùng khi bay đập)
+    local landing = Vector3.new(homeAnchor.X, homeFloorY, homeAnchor.Z) + plan.dir * Config.SmashLandDist
+
+    if flying then
+        if not wasFlying then
+            flyStart = now
+            pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
+        end
+        local ty = math.clamp(ballPos.Y + Config.FlyOffsetY, homeGroundY, homeGroundY + Config.FlyMaxHeight)
+        local target = clampHomeStandPos(ballPos - plan.dir * offset, ty, Config.FlyNetLimit)
+        local newPos = rootPos:Lerp(target, Config.FlyLerp)
+        pcall(function()
+            char:PivotTo(CFrame.lookAt(newPos, newPos + faceDir))
+            local v = root.AssemblyLinearVelocity
+            root.AssemblyLinearVelocity = Vector3.new(v.X, 0, v.Z)
+        end)
+        statusText = string.format("BAY | cao %.1f", ballH)
+    elseif Config.HomeTeleHit then
+        if now - lastTele >= Config.TeleCooldown then
+            lastTele = now
+            local target = clampHomeStandPos(ballPos - plan.dir * offset, rootPos.Y)
+            pcall(function()
+                char:PivotTo(CFrame.lookAt(target, target + faceDir))
+            end)
+        end
+        statusText = string.format("TELE | cao %.1f", ballH)
+    else
+        statusText = string.format("chờ cầu cao | cao %.1f", ballH)
+    end
+    wasFlying = flying
+
+    local canSwing = false
+    local dist = (ballPos - root.Position).Magnitude
+    if flying then
+        canSwing = (now - flyStart) >= Config.SwingDelay and dist <= Config.HitTriggerDist
+    elseif Config.HomeTeleHit then
+        canSwing = (now - lastTele) >= Config.SwingDelay and dist <= Config.HitTriggerDist
     end
 
-    if now - lastTele >= Config.TeleCooldown then
-        lastTele = now
-        local offset = plan.low and (Config.StandOffset + 0.65) or Config.StandOffset
-        local standPos = clampHomeStandPos(ballPos - plan.dir * offset, targetY)
+    if canSwing and (now - lastSwing >= Config.SwingCooldown) then
+        lastSwing = now
+        local aimWorld
+        if flying then
+            aimWorld = landing                                                      -- đập cắm xuống sân đối thủ
+        elseif plan.low then
+            aimWorld = ballPos + plan.dir * 14 + Vector3.new(0, -3, 0)              -- bỏ nhỏ sát lưới
+        else
+            aimWorld = ballPos + plan.dir * Config.AimDistance + Vector3.new(0, 4, 0) -- đánh phẳng
+        end
+        swingRacket(aimWorld)
+        if flying and Config.ForceDrive then driveBall(shuttle, landing) end
+        plan = nil
+    end
+end
+
+track(RunService.Heartbeat:Connect(function()
+    local now = os.clock()
+
+    if now - lastLight >= 0.25 then
+        lastLight = now
         pcall(function()
-            char:PivotTo(CFrame.lookAt(standPos, standPos + Vector3.new(plan.dir.X, 0, plan.dir.Z)))
-            if smashNeeded then
-                local v = root.AssemblyLinearVelocity
-                root.AssemblyLinearVelocity = Vector3.new(v.X, 0, v.Z) -- giữ lơ lửng ở độ cao đập
+            if Config.LightMode then
+                applyLightMode(true)
+            elseif lightApplied then
+                applyLightMode(false)
             end
         end)
     end
 
-    local dist = (ballPos - root.Position).Magnitude
-    local replicated = (now - lastTele) >= Config.SwingDelay
-    local smashReady = (not smashNeeded)
-        or math.abs(ballPos.Y - root.Position.Y) <= Config.SmashReach
-        or (now - plan.created) > Config.SmashTimeout
+    local ok, err = pcall(step, now)
+    if not ok then
+        lastErr = tostring(err)
+        lastErrTime = now
+    end
 
-    if dist <= Config.HitTriggerDist and replicated and smashReady
-        and (now - lastSwing >= Config.SwingCooldown) then
-        lastSwing = now
-        local aimWorld
-        if smashNeeded then
-            aimWorld = ballPos + plan.dir * 30 + Vector3.new(0, -14, 0) -- đập chúi xuống
-        elseif plan.low then
-            aimWorld = ballPos + plan.dir * 14 + Vector3.new(0, -3, 0)  -- bỏ nhỏ sát lưới
+    if statusLabel and now - lastStatus >= 0.2 then
+        lastStatus = now
+        if lastErr and now - lastErrTime < 4 then
+            statusLabel.Text = "LỖI: " .. string.sub(lastErr, 1, 90)
         else
-            aimWorld = ballPos + plan.dir * Config.AimDistance + Vector3.new(0, 4, 0) -- đánh phẳng, không lốp cao
+            statusLabel.Text = statusText
         end
-        swingRacket(aimWorld)
-        plan = nil
     end
 end))
+
+local function onFeatureToggled()
+    lastScan = 0
+    lastTele = 0
+    lastSwing = 0
+    plan = nil
+    wasFlying = false
+end
 
 local function resolveGuiParent()
     local ok, target = pcall(function()
@@ -444,7 +512,7 @@ local function resolveGuiParent()
 end
 
 local guiParent = resolveGuiParent()
-for _, name in ipairs({ "RR_V8_Gui", "RR_QuickGui", "RR_FullGui", "RR_FixedGui", "RR_V9_Gui", "RR_V10_Gui", "RR_V10_1_Gui", "RR_V11_Gui" }) do
+for _, name in ipairs({ "RR_V8_Gui", "RR_QuickGui", "RR_FullGui", "RR_FixedGui", "RR_V9_Gui", "RR_V10_Gui", "RR_V10_1_Gui", "RR_V11_Gui", "RR_V12_Gui" }) do
     local old = guiParent:FindFirstChild(name)
     if old then pcall(function() old:Destroy() end) end
     if pgui then
@@ -454,7 +522,7 @@ for _, name in ipairs({ "RR_V8_Gui", "RR_QuickGui", "RR_FullGui", "RR_FixedGui",
 end
 
 local Gui = make("ScreenGui", {
-    Name = "RR_V11_Gui",
+    Name = "RR_V12_Gui",
     ResetOnSpawn = false,
     IgnoreGuiInset = true,
     DisplayOrder = 2147483647,
@@ -462,7 +530,7 @@ local Gui = make("ScreenGui", {
 }, guiParent)
 
 local MENU_W = 270
-local MENU_H = 250
+local MENU_H = 272
 
 local Main = make("Frame", {
     Size = UDim2.fromOffset(MENU_W, MENU_H),
@@ -480,7 +548,7 @@ local Title = make("TextLabel", {
     Size = UDim2.new(1, -68, 0, 34),
     Position = UDim2.fromOffset(8, 0),
     BackgroundTransparency = 1,
-    Text = "Racket Rivals V11",
+    Text = "Racket Rivals V12",
     TextXAlignment = Enum.TextXAlignment.Left,
     Font = Enum.Font.GothamBold,
     TextSize = 14,
@@ -580,24 +648,36 @@ end
 
 addToggle("Tele sân nhà & đánh", false, function(v)
     Config.HomeTeleHit = v
-    if not v then
-        homeAnchor = nil
-        netDir = nil
-    end
+    onFeatureToggled()
+end)
+
+addToggle("Bay đập xuống (sân nhà)", false, function(v)
+    Config.FlySmash = v
+    onFeatureToggled()
 end)
 
 addToggle("Đánh ảo & cầu thấp/cao", true, function(v)
     Config.TrickShots = v
 end)
 
-addToggle("Nhảy đập khi cầu cao", true, function(v)
-    Config.JumpSmash = v
-end)
-
 addToggle("Giảm lag nhẹ (FPS)", false, function(v)
     Config.LightMode = v
     applyLightMode(v)
 end)
+
+statusLabel = make("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 28),
+    BackgroundTransparency = 1,
+    Text = "tắt",
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextYAlignment = Enum.TextYAlignment.Top,
+    TextWrapped = true,
+    Font = Enum.Font.Gotham,
+    TextSize = 11,
+    TextColor3 = Color3.fromRGB(200, 190, 220),
+    LayoutOrder = 99,
+    ZIndex = 22,
+}, List)
 
 local LOGO_SIZE = 60
 local LogoBtn = make("TextButton", {
@@ -670,11 +750,10 @@ end)
 
 local function cleanup()
     Config.HomeTeleHit = false
+    Config.FlySmash = false
     Config.LightMode = false
-    homeAnchor = nil
-    netDir = nil
-    plan = nil
-    restoreJump()
+    driveToken = driveToken + 1
+    resetState()
     applyLightMode(false)
     for _, c in ipairs(conns) do
         pcall(function() c:Disconnect() end)
