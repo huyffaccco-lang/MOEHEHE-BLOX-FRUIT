@@ -44,11 +44,21 @@ local function corner(inst, r)
 end
 
 local function isPointer(i)
-    return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType.Touch
+    return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch
 end
 
 local function isMove(i)
     return i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType.Touch
+end
+
+local function clampToViewport(pos, size)
+    local cam = Workspace.CurrentCamera
+    local vp = (cam and cam.ViewportSize) or Vector2.new(800, 600)
+    local maxX = math.max(4, vp.X - size.X - 4)
+    local maxY = math.max(4, vp.Y - size.Y - 4)
+    local x = math.clamp(pos.X.Offset, 4, maxX)
+    local y = math.clamp(pos.Y.Offset, 4, maxY)
+    return UDim2.fromOffset(x, y)
 end
 
 local function makeDraggable(handle, target, onTap)
@@ -88,12 +98,11 @@ local function makeDraggable(handle, target, onTap)
                 moved = true
             end
             if moved then
-                target.Position = UDim2.new(
-                    startPos.X.Scale,
+                local nextPos = UDim2.fromOffset(
                     startPos.X.Offset + delta.X,
-                    startPos.Y.Scale,
                     startPos.Y.Offset + delta.Y
                 )
+                target.Position = clampToViewport(nextPos, target.AbsoluteSize)
             end
         end
     end))
@@ -190,7 +199,7 @@ end
 
 -- Mốc tâm sân nhà khi bật tính năng để không tele vượt ra ngoài sân nhà
 local homeAnchor = nil
-local homeForward = nil -- Hướng từ sân nhà sang phía lưới/đối thủ
+local homeForward = nil
 
 local function updateHomeAnchorIfNeeded(root)
     if not homeAnchor then
@@ -207,7 +216,6 @@ local function isPointInHomeSide(pos)
     if flatDelta.Magnitude > Config.HomeRadius then
         return false
     end
-    -- Nếu đã có hướng nhìn sang lưới, tránh tele quá sâu về phía bên kia lưới
     if homeForward then
         local forwardProj = flatDelta:Dot(homeForward)
         if forwardProj > (Config.HomeRadius * 0.65) then
@@ -310,7 +318,6 @@ track(RunService.Heartbeat:Connect(function()
 
     local now = os.clock()
 
-    -- Tele chỉ trong vùng sân nhà để đón cầu
     if now - lastTele >= Config.TeleCooldown then
         lastTele = now
         local toBallFlat = Vector3.new(shuttle.Position.X - root.Position.X, 0, shuttle.Position.Z - root.Position.Z)
@@ -323,7 +330,6 @@ track(RunService.Heartbeat:Connect(function()
         end)
     end
 
-    -- Khi cầu ở gần trong tầm đánh thì vung vợt bình thường (không ép vật lý cầu)
     local distToBall = (shuttle.Position - root.Position).Magnitude
     if distToBall <= Config.HitTriggerDist and (now - lastSwing >= Config.SwingCooldown) then
         lastSwing = now
@@ -331,11 +337,20 @@ track(RunService.Heartbeat:Connect(function()
     end
 end))
 
--- UI Mobile gọn nhẹ
-local guiParent = CoreGui
-local pgui = LP:FindFirstChildOfClass("PlayerGui")
-if pgui then guiParent = pgui end
+-- UI Mobile gọn nhẹ (ưu tiên CoreGui, fallback PlayerGui)
+local function resolveGuiParent()
+    local ok, target = pcall(function()
+        local f = Instance.new("Folder")
+        f.Name = "_RR_Probe"
+        f.Parent = CoreGui
+        f:Destroy()
+        return CoreGui
+    end)
+    if ok and target then return target end
+    return LP:WaitForChild("PlayerGui")
+end
 
+local guiParent = resolveGuiParent()
 local oldGui = guiParent:FindFirstChild("RR_V7_Gui")
 if oldGui then pcall(function() oldGui:Destroy() end) end
 
@@ -343,7 +358,7 @@ local Gui = make("ScreenGui", {
     Name = "RR_V7_Gui",
     ResetOnSpawn = false,
     IgnoreGuiInset = true,
-    DisplayOrder = 999999,
+    DisplayOrder = 2147483647,
 }, guiParent)
 
 local MENU_W = 265
@@ -462,6 +477,7 @@ addToggle("Giảm lag nhẹ (FPS)", false, function(v)
     applyLightMode(v)
 end)
 
+-- Nút tròn di chuyển được để bật/tắt menu
 local LogoBtn = make("TextButton", {
     Size = UDim2.fromOffset(60, 60),
     Position = UDim2.fromOffset(30, 125),
@@ -471,7 +487,7 @@ local LogoBtn = make("TextButton", {
     TextSize = 15,
     TextColor3 = WHITE,
     AutoButtonColor = false,
-    ZIndex = 10,
+    ZIndex = 20,
 }, Gui)
 corner(LogoBtn, UDim.new(1, 0))
 make("UIStroke", { Color = WHITE, Thickness = 2, Transparency = 0.25 }, LogoBtn)
@@ -515,4 +531,4 @@ end
 CloseBtn.Activated:Connect(cleanup)
 env.RR_Cleanup = cleanup
 
-print("[RacketRivals_V7_HomeTele] loaded")
+print("[RacketRivals_V7_HomeTele] loaded ->", guiParent:GetFullName())
