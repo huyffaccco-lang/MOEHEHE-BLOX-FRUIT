@@ -20,13 +20,13 @@ local OFF    = Color3.fromRGB(78, 72, 94)
 local WHITE  = Color3.new(1, 1, 1)
 
 local Config = {
-    HomeTeleHit   = false, -- Chỉ tele bên sân nhà & đánh khi cầu tới gần
-    LightMode     = false, -- Giảm lag nhẹ
-    HomeRadius    = 28,    -- Bán kính sân nhà tính từ mốc sân nhà (studs)
-    HitTriggerDist= 9.5,   -- Khoảng cách từ nhân vật tới cầu để tung cú đánh
-    StandOffset   = 2.6,   -- Khoảng cách đứng đón cầu trên sân nhà
-    TeleCooldown  = 0.14,  -- Giãn cách tele để đỡ giật
-    SwingCooldown = 0.11,  -- Nhịp đánh khi cầu ở gần
+    HomeTeleHit   = false, -- Tele đón bên sân nhà & đánh qua sân đối thủ
+    LightMode     = false, -- Giảm lag nhẹ 1 lần (không quét map liên tục)
+    HomeRadius    = 36,    -- Phạm vi sân nhà tính từ mốc lúc bật
+    HitTriggerDist= 13.5,  -- Tầm vung vợt đánh cầu
+    StandOffset   = 2.4,   -- Khoảng cách đứng đón cầu
+    TeleCooldown  = 0.07,  -- Tele nhanh để bắt kịp cầu từ ngang lưới
+    SwingCooldown = 0.08,  -- Nhịp vung vợt đánh qua liên tục
 }
 
 local conns = {}
@@ -44,7 +44,7 @@ local function corner(inst, r)
 end
 
 local function isPointer(i)
-    return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch
+    return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType.Touch
 end
 
 local function isMove(i)
@@ -56,9 +56,7 @@ local function clampToViewport(pos, size)
     local vp = (cam and cam.ViewportSize) or Vector2.new(800, 600)
     local maxX = math.max(4, vp.X - size.X - 4)
     local maxY = math.max(4, vp.Y - size.Y - 4)
-    local x = math.clamp(pos.X.Offset, 4, maxX)
-    local y = math.clamp(pos.Y.Offset, 4, maxY)
-    return UDim2.fromOffset(x, y)
+    return UDim2.fromOffset(math.clamp(pos.X.Offset, 4, maxX), math.clamp(pos.Y.Offset, 4, maxY))
 end
 
 local function makeDraggable(handle, target, onTap)
@@ -98,46 +96,51 @@ local function makeDraggable(handle, target, onTap)
                 moved = true
             end
             if moved then
-                local nextPos = UDim2.fromOffset(
-                    startPos.X.Offset + delta.X,
-                    startPos.Y.Offset + delta.Y
+                target.Position = clampToViewport(
+                    UDim2.fromOffset(startPos.X.Offset + delta.X, startPos.Y.Offset + delta.Y),
+                    target.AbsoluteSize
                 )
-                target.Position = clampToViewport(nextPos, target.AbsoluteSize)
             end
         end
     end))
 end
 
--- Giảm lag nhẹ
+-- Giảm lag nhẹ 1 lần khi bật (không lặp GetDescendants trong vòng lặp chạy)
 local oldShadows = nil
+local oldQuality = nil
 local lightApplied = false
-local lastEffectSweep = 0
 
 local function applyLightMode(enable)
     if enable then
-        if not lightApplied then
-            lightApplied = true
-            pcall(function()
-                oldShadows = Lighting.GlobalShadows
-                Lighting.GlobalShadows = false
-            end)
-        end
-        local now = os.clock()
-        if now - lastEffectSweep >= 5.0 then
-            lastEffectSweep = now
-            for _, inst in ipairs(Workspace:GetDescendants()) do
-                if inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Beam") then
-                    if inst.Enabled then
-                        pcall(function() inst.Enabled = false end)
-                    end
+        if lightApplied then return end
+        lightApplied = true
+        pcall(function()
+            oldShadows = Lighting.GlobalShadows
+            Lighting.GlobalShadows = false
+        end)
+        pcall(function()
+            if settings then
+                local rs = settings():FindFirstChildOfClass("RenderSettings")
+                if rs then
+                    oldQuality = rs.QualityLevel
+                    rs.QualityLevel = Enum.QualityLevel.QualityLevel01
                 end
             end
-        end
-    elseif lightApplied then
+        end)
+    else
+        if not lightApplied then return end
         lightApplied = false
         pcall(function()
             if oldShadows ~= nil then
                 Lighting.GlobalShadows = oldShadows
+            end
+        end)
+        pcall(function()
+            if settings and oldQuality then
+                local rs = settings():FindFirstChildOfClass("RenderSettings")
+                if rs then
+                    rs.QualityLevel = oldQuality
+                end
             end
         end)
     end
@@ -197,35 +200,35 @@ local function refreshShuttleCache()
     end
 end
 
--- Mốc tâm sân nhà khi bật tính năng để không tele vượt ra ngoài sân nhà
+-- Mốc sân nhà & hướng nhìn sang sân đối thủ/lưới lúc bật
 local homeAnchor = nil
-local homeForward = nil
+local netDir     = nil -- Vector đơn vị hướng từ sân nhà sang phía đối thủ/lưới
 
-local function updateHomeAnchorIfNeeded(root)
+local function ensureHomeReference(root)
     if not homeAnchor then
         homeAnchor = root.Position
         local lv = root.CFrame.LookVector
         local flat = Vector3.new(lv.X, 0, lv.Z)
-        homeForward = flat.Magnitude > 0.05 and flat.Unit or Vector3.new(0, 0, -1)
+        netDir = flat.Magnitude > 0.05 and flat.Unit or Vector3.new(0, 0, -1)
     end
 end
 
-local function isPointInHomeSide(pos)
+local function isInHomeSide(pos)
     if not homeAnchor then return true end
-    local flatDelta = Vector3.new(pos.X - homeAnchor.X, 0, pos.Z - homeAnchor.Z)
-    if flatDelta.Magnitude > Config.HomeRadius then
+    local flat = Vector3.new(pos.X - homeAnchor.X, 0, pos.Z - homeAnchor.Z)
+    if flat.Magnitude > Config.HomeRadius then
         return false
     end
-    if homeForward then
-        local forwardProj = flatDelta:Dot(homeForward)
-        if forwardProj > (Config.HomeRadius * 0.65) then
+    if netDir then
+        -- Cho phép đón từ ngang lưới (khoảng cách gần mốc/trục lưới) trở về sân nhà
+        if flat:Dot(netDir) > (Config.HomeRadius * 0.55) then
             return false
         end
     end
     return true
 end
 
-local function clampToHomeSide(pos, yPos)
+local function clampHomeStandPos(pos, yPos)
     if not homeAnchor then
         return Vector3.new(pos.X, yPos, pos.Z)
     end
@@ -233,35 +236,36 @@ local function clampToHomeSide(pos, yPos)
     if flat.Magnitude > Config.HomeRadius then
         flat = flat.Unit * Config.HomeRadius
     end
-    if homeForward then
-        local maxFwd = Config.HomeRadius * 0.65
-        local proj = flat:Dot(homeForward)
-        if proj > maxFwd then
-            flat = flat - homeForward * (proj - maxFwd)
+    if netDir then
+        local maxNet = Config.HomeRadius * 0.5
+        local proj = flat:Dot(netDir)
+        if proj > maxNet then
+            flat = flat - netDir * (proj - maxNet)
         end
     end
     return Vector3.new(homeAnchor.X + flat.X, yPos, homeAnchor.Z + flat.Z)
 end
 
-local function getHomeShuttle()
+local function getTargetShuttle(root)
     local now = os.clock()
-    if now - lastScan >= 0.5 or #cachedShuttles == 0 then
+    if now - lastScan >= 0.15 or #cachedShuttles == 0 then
         lastScan = now
         refreshShuttleCache()
     end
 
     local best = nil
-    local bestDist = math.huge
-    local refPos = homeAnchor or (getCharParts() and select(3, getCharParts()).Position)
-    if not refPos then return nil end
+    local bestScore = math.huge
+    local ref = homeAnchor or root.Position
 
     for i = #cachedShuttles, 1, -1 do
         local p = cachedShuttles[i]
         if p and p.Parent then
-            if isPointInHomeSide(p.Position) then
-                local d = (p.Position - refPos).Magnitude
-                if d < bestDist then
-                    bestDist = d
+            if isInHomeSide(p.Position) then
+                local dMe = (p.Position - root.Position).Magnitude
+                local dHome = (p.Position - ref).Magnitude
+                local score = dMe * 0.7 + dHome * 0.3
+                if score < bestScore then
+                    bestScore = score
                     best = p
                 end
             end
@@ -284,7 +288,7 @@ local function swingRacket()
     pcall(function()
         if VIM then
             VIM:SendMouseButtonEvent(0, 0, 0, true, game, 0)
-            task.delay(0.03, function()
+            task.delay(0.025, function()
                 pcall(function()
                     VIM:SendMouseButtonEvent(0, 0, 0, false, game, 0)
                 end)
@@ -296,37 +300,37 @@ local function swingRacket()
 end
 
 track(RunService.Heartbeat:Connect(function()
-    if Config.LightMode then
-        applyLightMode(true)
-    elseif lightApplied then
-        applyLightMode(false)
-    end
-
     if not Config.HomeTeleHit then
         homeAnchor = nil
-        homeForward = nil
+        netDir = nil
         return
     end
 
     local char, hum, root = getCharParts()
     if not char or not hum or not root then return end
 
-    updateHomeAnchorIfNeeded(root)
+    ensureHomeReference(root)
 
-    local shuttle = getHomeShuttle()
+    local shuttle = getTargetShuttle(root)
     if not shuttle then return end
 
     local now = os.clock()
+    local aimDir = netDir or Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
+    if aimDir.Magnitude < 0.05 then
+        aimDir = Vector3.new(0, 0, -1)
+    else
+        aimDir = aimDir.Unit
+    end
 
+    -- Tele đứng về phía sân nhà (ngược hướng lưới so với cầu) để không bị đứng sau lưng cầu
     if now - lastTele >= Config.TeleCooldown then
         lastTele = now
-        local toBallFlat = Vector3.new(shuttle.Position.X - root.Position.X, 0, shuttle.Position.Z - root.Position.Z)
-        local dir = toBallFlat.Magnitude > 0.1 and toBallFlat.Unit or Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z).Unit
-        local rawPos = shuttle.Position - dir * Config.StandOffset
-        local safeHomePos = clampToHomeSide(rawPos, root.Position.Y)
-        local lookAtBall = CFrame.lookAt(safeHomePos, Vector3.new(shuttle.Position.X, safeHomePos.Y, shuttle.Position.Z))
+        local standRaw = shuttle.Position - aimDir * Config.StandOffset
+        local standPos = clampHomeStandPos(standRaw, root.Position.Y)
+        -- Luôn xoay mặt về phía lưới / sân đối thủ để đánh qua sân
+        local facePoint = standPos + aimDir * 10
         pcall(function()
-            char:PivotTo(lookAtBall)
+            char:PivotTo(CFrame.lookAt(standPos, Vector3.new(facePoint.X, standPos.Y, facePoint.Z)))
         end)
     end
 
@@ -351,11 +355,11 @@ local function resolveGuiParent()
 end
 
 local guiParent = resolveGuiParent()
-local oldGui = guiParent:FindFirstChild("RR_V7_Gui")
+local oldGui = guiParent:FindFirstChild("RR_V8_Gui")
 if oldGui then pcall(function() oldGui:Destroy() end) end
 
 local Gui = make("ScreenGui", {
-    Name = "RR_V7_Gui",
+    Name = "RR_V8_Gui",
     ResetOnSpawn = false,
     IgnoreGuiInset = true,
     DisplayOrder = 2147483647,
@@ -379,7 +383,7 @@ local Title = make("TextLabel", {
     Size = UDim2.new(1, -68, 0, 34),
     Position = UDim2.fromOffset(8, 0),
     BackgroundTransparency = 1,
-    Text = "Racket Rivals V7",
+    Text = "Racket Rivals V8",
     TextXAlignment = Enum.TextXAlignment.Left,
     Font = Enum.Font.GothamBold,
     TextSize = 14,
@@ -465,11 +469,11 @@ local function addToggle(labelText, initial, onChanged)
     end)
 end
 
-addToggle("Tele sân nhà & đánh cầu", false, function(v)
+addToggle("Tele sân nhà & đánh qua", false, function(v)
     Config.HomeTeleHit = v
     if not v then
         homeAnchor = nil
-        homeForward = nil
+        netDir = nil
     end
 end)
 addToggle("Giảm lag nhẹ (FPS)", false, function(v)
@@ -477,7 +481,6 @@ addToggle("Giảm lag nhẹ (FPS)", false, function(v)
     applyLightMode(v)
 end)
 
--- Nút tròn di chuyển được để bật/tắt menu
 local LogoBtn = make("TextButton", {
     Size = UDim2.fromOffset(60, 60),
     Position = UDim2.fromOffset(30, 125),
@@ -520,7 +523,7 @@ local function cleanup()
     Config.HomeTeleHit = false
     Config.LightMode = false
     homeAnchor = nil
-    homeForward = nil
+    netDir = nil
     applyLightMode(false)
     for _, c in ipairs(conns) do
         pcall(function() c:Disconnect() end)
@@ -531,4 +534,4 @@ end
 CloseBtn.Activated:Connect(cleanup)
 env.RR_Cleanup = cleanup
 
-print("[RacketRivals_V7_HomeTele] loaded ->", guiParent:GetFullName())
+print("[RacketRivals_V8_FastHome] loaded")
