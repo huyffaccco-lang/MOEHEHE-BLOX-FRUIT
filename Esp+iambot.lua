@@ -13,8 +13,6 @@ local LP = Players.LocalPlayer
 local env = (getgenv and getgenv()) or _G
 if env.RR_Cleanup then pcall(env.RR_Cleanup) end
 
-local MOBILE = UIS.TouchEnabled
-local ROW_H  = MOBILE and 38 or 32
 local ACCENT = Color3.fromRGB(255, 120, 190)
 local BG     = Color3.fromRGB(26, 22, 34)
 local ROW    = Color3.fromRGB(42, 36, 54)
@@ -22,15 +20,15 @@ local OFF    = Color3.fromRGB(78, 72, 94)
 local WHITE  = Color3.new(1, 1, 1)
 
 local Config = {
-    AutoHit      = false, -- Đánh cầu khi vào tầm sân bên mình
-    FastLowSpam  = true,  -- Đánh nhanh và thấp liên tục
-    FaceShuttle  = true,  -- Xoay hướng nhân vật về phía cầu
-    FixLag       = false, -- Giảm đồ họa / tối ưu fps
-    CourtRadius  = 52,    -- Phạm vi bao phủ sân bên mình (studs)
-    HitRadius    = 22,    -- Tầm vung vợt / đánh cầu (studs)
-    LowMaxOffset = 9.0,   -- Ngưỡng chiều cao ưu tiên đánh cầu thấp (studs)
-    NormalDelay  = 0.13,
-    FastLowDelay = 0.055,
+    AutoTeleHit  = false, -- Tele tới cầu & đánh qua liên tục
+    KeepOverNet  = true,  -- Hướng cầu bay qua phía đối diện liên tục
+    LightMode    = false, -- Giảm lag nhẹ (không lặp toàn bộ map)
+    SearchRadius = 75,    -- Phạm vi dò cầu quanh sân (studs)
+    TeleOffset   = 3.5,   -- Khoảng cách đứng khi tele đánh cầu
+    SwingDelay   = 0.085, -- Nhịp đánh qua liên tục (giây)
+    TeleCooldown = 0.16,  -- Giãn cách tele để không giật khung hình
+    ShotSpeed    = 92,    -- Tốc độ đẩy cầu qua sân
+    ShotLift     = 14,    -- Độ nâng vừa đủ qua lưới/sân đối phương
 }
 
 local conns = {}
@@ -103,114 +101,42 @@ local function makeDraggable(handle, target, onTap)
     end))
 end
 
--- Hệ thống Fix Lag / Giảm đồ họa an toàn (có lưu trạng thái để khôi phục khi tắt)
-local lagSaved = {
-    applied = false,
-    globalShadows = nil,
-    lightingProps = {},
-    effects = {},
-    parts = {},
-}
+-- Giảm lag nhẹ: chỉ chỉnh Lighting + tắt hiệu ứng hạt thưa (không quét nặng)
+local oldShadows = nil
+local lightApplied = false
+local lastEffectSweep = 0
 
-local function setFixLag(enable)
+local function applyLightMode(enable)
     if enable then
-        if lagSaved.applied then return end
-        lagSaved.applied = true
-        lagSaved.globalShadows = Lighting.GlobalShadows
-        lagSaved.lightingProps = {
-            Brightness = Lighting.Brightness,
-            EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale,
-            EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale,
-        }
-        table.clear(lagSaved.effects)
-        table.clear(lagSaved.parts)
-
-        pcall(function()
-            Lighting.GlobalShadows = false
-            Lighting.EnvironmentDiffuseScale = 0
-            Lighting.EnvironmentSpecularScale = 0
-        end)
-
-        pcall(function()
-            if settings then
-                local rs = settings():FindFirstChildOfClass("RenderSettings")
-                if rs then
-                    lagSaved.renderQuality = rs.QualityLevel
-                    rs.QualityLevel = Enum.QualityLevel.QualityLevel01
-                end
-            end
-        end)
-
-        for _, inst in ipairs(Workspace:GetDescendants()) do
-            if inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Beam")
-                or inst:IsA("Fire") or inst:IsA("Smoke") or inst:IsA("Sparkles") then
-                if inst.Enabled then
-                    lagSaved.effects[#lagSaved.effects + 1] = { obj = inst, enabled = true }
-                    pcall(function() inst.Enabled = false end)
-                end
-            elseif inst:IsA("BasePart") then
-                local n = string.lower(inst.Name)
-                local isShuttleCandidate = string.find(n, "shuttle", 1, true)
-                    or string.find(n, "birdie", 1, true)
-                    or string.find(n, "ball", 1, true)
-                if not isShuttleCandidate then
-                    lagSaved.parts[#lagSaved.parts + 1] = {
-                        obj = inst,
-                        material = inst.Material,
-                        castShadow = inst.CastShadow,
-                    }
-                    pcall(function()
-                        inst.CastShadow = false
-                        if inst.Material ~= Enum.Material.SmoothPlastic and inst.Material ~= Enum.Material.Plastic then
-                            inst.Material = Enum.Material.SmoothPlastic
-                        end
-                    end)
+        if not lightApplied then
+            lightApplied = true
+            pcall(function()
+                oldShadows = Lighting.GlobalShadows
+                Lighting.GlobalShadows = false
+            end)
+        end
+        local now = os.clock()
+        if now - lastEffectSweep >= 5.0 then
+            lastEffectSweep = now
+            for _, inst in ipairs(Workspace:GetDescendants()) do
+                if inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Beam") then
+                    if inst.Enabled then
+                        pcall(function() inst.Enabled = false end)
+                    end
                 end
             end
         end
-    else
-        if not lagSaved.applied then return end
-        lagSaved.applied = false
-
+    elseif lightApplied then
+        lightApplied = false
         pcall(function()
-            if lagSaved.globalShadows ~= nil then
-                Lighting.GlobalShadows = lagSaved.globalShadows
-            end
-            for k, v in pairs(lagSaved.lightingProps) do
-                Lighting[k] = v
+            if oldShadows ~= nil then
+                Lighting.GlobalShadows = oldShadows
             end
         end)
-
-        pcall(function()
-            if settings and lagSaved.renderQuality then
-                local rs = settings():FindFirstChildOfClass("RenderSettings")
-                if rs then
-                    rs.QualityLevel = lagSaved.renderQuality
-                end
-            end
-        end)
-
-        for _, item in ipairs(lagSaved.effects) do
-            if item.obj and item.obj.Parent then
-                pcall(function() item.obj.Enabled = item.enabled end)
-            end
-        end
-
-        for _, item in ipairs(lagSaved.parts) do
-            if item.obj and item.obj.Parent then
-                pcall(function()
-                    item.obj.Material = item.material
-                    item.obj.CastShadow = item.castShadow
-                end)
-            end
-        end
-
-        table.clear(lagSaved.effects)
-        table.clear(lagSaved.parts)
     end
 end
 
-local function getCharacterParts()
+local function getCharParts()
     local char = LP.Character
     if not char or not char.Parent then return nil, nil, nil end
     local hum = char:FindFirstChildOfClass("Humanoid")
@@ -221,93 +147,87 @@ local function getCharacterParts()
     return char, hum, root
 end
 
-local SHUTTLE_KEYWORDS = {
-    "shuttle", "birdie", "ball", "puck", "disc", "cầu", "cau"
-}
+local KEYWORDS = { "shuttle", "birdie", "ball", "puck", "disc", "cầu", "cau" }
 
-local function looksLikeShuttle(inst)
+local function isShuttleInst(inst)
     if not inst or not inst.Parent then return false end
     local n = string.lower(inst.Name)
-    for _, kw in ipairs(SHUTTLE_KEYWORDS) do
+    for _, kw in ipairs(KEYWORDS) do
         if string.find(n, kw, 1, true) then
             return true
         end
     end
-    if inst:GetAttribute("IsShuttle") or inst:GetAttribute("Ball") or inst:GetAttribute("Shuttlecock") then
+    if inst:GetAttribute("IsShuttle") or inst:GetAttribute("Ball") then
         return true
     end
     return false
 end
 
--- Dò cầu trong phạm vi sân bên mình (mở rộng ra toàn khu vực sân xung quanh người chơi)
-local function findShuttleInCourt(myRoot, maxCourtDist)
-    local bestPart = nil
-    local bestScore = math.huge
+-- Cache danh sách cầu & chỉ quét lại mỗi 0.45s để tránh lag
+local cachedShuttles = {}
+local lastScan = 0
 
-    local function checkInst(inst)
-        if not looksLikeShuttle(inst) then return end
-        local part = nil
-        if inst:IsA("BasePart") then
-            part = inst
-        elseif inst:IsA("Model") then
-            part = inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true)
-        end
-        if part and part:IsA("BasePart") then
-            local flatDelta = Vector3.new(part.Position.X - myRoot.Position.X, 0, part.Position.Z - myRoot.Position.Z)
-            local flatDist = flatDelta.Magnitude
-            if flatDist <= maxCourtDist then
-                -- Ưu tiên cầu đang ở gần hoặc có vận tốc hướng về phía khu vực người chơi
-                local toMe = (myRoot.Position - part.Position)
-                local towardMeBonus = 0
-                if toMe.Magnitude > 0.1 and part.AssemblyLinearVelocity.Magnitude > 1 then
-                    local align = part.AssemblyLinearVelocity.Unit:Dot(toMe.Unit)
-                    if align > 0 then
-                        towardMeBonus = -align * 12
-                    end
-                end
-                local score = flatDist + towardMeBonus
-                if score < bestScore then
-                    bestScore = score
-                    bestPart = part
-                end
-            end
-        end
-    end
-
+local function refreshShuttleCache()
+    table.clear(cachedShuttles)
     for _, obj in ipairs(Workspace:GetChildren()) do
-        checkInst(obj)
+        if isShuttleInst(obj) then
+            if obj:IsA("BasePart") then
+                cachedShuttles[#cachedShuttles + 1] = obj
+            elseif obj:IsA("Model") then
+                local p = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+                if p then cachedShuttles[#cachedShuttles + 1] = p end
+            end
+        end
         for _, desc in ipairs(obj:GetDescendants()) do
-            if desc:IsA("BasePart") or desc:IsA("Model") then
-                checkInst(desc)
+            if (desc:IsA("BasePart") or desc:IsA("Model")) and isShuttleInst(desc) then
+                if desc:IsA("BasePart") then
+                    cachedShuttles[#cachedShuttles + 1] = desc
+                else
+                    local p = desc.PrimaryPart or desc:FindFirstChildWhichIsA("BasePart", true)
+                    if p then cachedShuttles[#cachedShuttles + 1] = p end
+                end
             end
         end
     end
-
-    return bestPart
 end
 
-local function faceTowardFlat(root, targetPos)
-    local flatTarget = Vector3.new(targetPos.X, root.Position.Y, targetPos.Z)
-    if (flatTarget - root.Position).Magnitude > 0.05 then
-        pcall(function()
-            root.CFrame = CFrame.lookAt(root.Position, flatTarget)
-        end)
+local function getNearestShuttle(myRoot)
+    local now = os.clock()
+    if now - lastScan >= 0.45 or #cachedShuttles == 0 then
+        lastScan = now
+        refreshShuttleCache()
     end
+
+    local best = nil
+    local bestDist = Config.SearchRadius
+    for i = #cachedShuttles, 1, -1 do
+        local p = cachedShuttles[i]
+        if p and p.Parent then
+            local d = (p.Position - myRoot.Position).Magnitude
+            if d <= bestDist then
+                bestDist = d
+                best = p
+            end
+        else
+            table.remove(cachedShuttles, i)
+        end
+    end
+    return best
 end
 
 local lastSwing = 0
-local function doSwing(lowShot)
+local lastTele  = 0
+
+local function swingOnce()
     local char = LP.Character
     local tool = char and char:FindFirstChildOfClass("Tool")
     if tool then
         pcall(function() tool:Activate() end)
     end
-
     pcall(function()
         if VIM then
             VIM:SendMouseButtonEvent(0, 0, 0, true, game, 0)
-            local hold = lowShot and 0.02 or 0.05
-            task.delay(hold, function()
+            task.delay(0.025, function()
                 pcall(function()
                     VIM:SendMouseButtonEvent(0, 0, 0, false, game, 0)
                 end)
@@ -318,80 +238,73 @@ local function doSwing(lowShot)
     end)
 end
 
-local lastLagRefresh = 0
 track(RunService.Heartbeat:Connect(function()
-    if Config.FixLag then
-        local now = os.clock()
-        if not lagSaved.applied then
-            setFixLag(true)
-            lastLagRefresh = now
-        elseif now - lastLagRefresh >= 4.0 then
-            -- Làm mới nhẹ hiệu ứng spawn mới nếu cần mà không reset toàn bộ
-            lastLagRefresh = now
-            for _, inst in ipairs(Workspace:GetDescendants()) do
-                if inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Beam") then
-                    if inst.Enabled then
-                        pcall(function() inst.Enabled = false end)
-                    end
-                end
-            end
-        end
-    elseif lagSaved.applied then
-        setFixLag(false)
+    if Config.LightMode then
+        applyLightMode(true)
+    elseif lightApplied then
+        applyLightMode(false)
     end
 
-    if not Config.AutoHit then return end
+    if not Config.AutoTeleHit then return end
 
-    local char, hum, root = getCharacterParts()
+    local char, hum, root = getCharParts()
     if not char or not hum or not root then return end
 
-    local shuttle = findShuttleInCourt(root, Config.CourtRadius)
+    local shuttle = getNearestShuttle(root)
     if not shuttle then return end
 
-    local dist = (shuttle.Position - root.Position).Magnitude
-    local flatDist = Vector3.new(shuttle.Position.X - root.Position.X, 0, shuttle.Position.Z - root.Position.Z).Magnitude
+    local now = os.clock()
 
-    if flatDist > Config.CourtRadius then return end
-
-    if Config.FaceShuttle and flatDist <= Config.CourtRadius then
-        faceTowardFlat(root, shuttle.Position)
+    -- Tele lại gần cầu để đánh
+    if now - lastTele >= Config.TeleCooldown then
+        lastTele = now
+        local toShuttle = Vector3.new(shuttle.Position.X - root.Position.X, 0, shuttle.Position.Z - root.Position.Z)
+        local dir = toShuttle.Magnitude > 0.1 and toShuttle.Unit or Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z).Unit
+        local standPos = shuttle.Position - dir * Config.TeleOffset
+        standPos = Vector3.new(standPos.X, root.Position.Y, standPos.Z)
+        local lookAtBall = CFrame.lookAt(standPos, Vector3.new(shuttle.Position.X, standPos.Y, shuttle.Position.Z))
+        pcall(function()
+            char:PivotTo(lookAtBall)
+        end)
     end
 
-    if dist <= Config.HitRadius or flatDist <= Config.HitRadius then
-        local heightDiff = shuttle.Position.Y - root.Position.Y
-        local isLowBall = heightDiff <= Config.LowMaxOffset
-        local delaySec = Config.FastLowSpam and Config.FastLowDelay or Config.NormalDelay
-
-        if Config.FastLowSpam and not isLowBall and shuttle.AssemblyLinearVelocity.Y > 4 then
-            return
+    -- Đánh qua liên tục
+    if now - lastSwing >= Config.SwingDelay then
+        lastSwing = now
+        if Config.KeepOverNet then
+            local away = Vector3.new(shuttle.Position.X - root.Position.X, 0, shuttle.Position.Z - root.Position.Z)
+            if away.Magnitude < 0.2 then
+                away = Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
+            end
+            if away.Magnitude < 0.05 then
+                away = Vector3.new(0, 0, -1)
+            end
+            local d = away.Unit
+            pcall(function()
+                shuttle.AssemblyLinearVelocity = Vector3.new(d.X * Config.ShotSpeed, Config.ShotLift, d.Z * Config.ShotSpeed)
+            end)
         end
-
-        local now = os.clock()
-        if now - lastSwing >= delaySec then
-            lastSwing = now
-            doSwing(Config.FastLowSpam and isLowBall)
-        end
+        swingOnce()
     end
 end))
 
+-- UI Mobile gọn nhẹ
 local guiParent = CoreGui
 local pgui = LP:FindFirstChildOfClass("PlayerGui")
-if pgui then
-    guiParent = pgui
-end
+if pgui then guiParent = pgui end
 
-local oldGui = guiParent:FindFirstChild("RR_AutoGui")
+local oldGui = guiParent:FindFirstChild("RR_V6_Gui")
 if oldGui then pcall(function() oldGui:Destroy() end) end
 
 local Gui = make("ScreenGui", {
-    Name = "RR_AutoGui",
+    Name = "RR_V6_Gui",
     ResetOnSpawn = false,
     IgnoreGuiInset = true,
     DisplayOrder = 999999,
 }, guiParent)
 
-local MENU_W = MOBILE and 265 or 250
-local MENU_H = MOBILE and 255 or 240
+local MENU_W = 265
+local MENU_H = 225
 
 local Main = make("Frame", {
     Size = UDim2.fromOffset(MENU_W, MENU_H),
@@ -408,7 +321,7 @@ local Title = make("TextLabel", {
     Size = UDim2.new(1, -68, 0, 34),
     Position = UDim2.fromOffset(8, 0),
     BackgroundTransparency = 1,
-    Text = "Racket Rivals V4",
+    Text = "Racket Rivals V6 Lite",
     TextXAlignment = Enum.TextXAlignment.Left,
     Font = Enum.Font.GothamBold,
     TextSize = 14,
@@ -452,7 +365,7 @@ local order = 0
 local function addToggle(labelText, initial, onChanged)
     order = order + 1
     local btn = make("TextButton", {
-        Size = UDim2.new(1, -4, 0, ROW_H),
+        Size = UDim2.new(1, -4, 0, 40),
         BackgroundColor3 = ROW,
         AutoButtonColor = false,
         Text = "",
@@ -494,12 +407,11 @@ local function addToggle(labelText, initial, onChanged)
     end)
 end
 
-addToggle("Auto đánh cầu (hết sân)", false, function(v) Config.AutoHit = v end)
-addToggle("Đánh nhanh & thấp liên tục", true, function(v) Config.FastLowSpam = v end)
-addToggle("Tự xoay mặt theo cầu", true, function(v) Config.FaceShuttle = v end)
-addToggle("Fix Lag (giảm đồ họa)", false, function(v)
-    Config.FixLag = v
-    setFixLag(v)
+addToggle("Tele đánh & qua liên tục", false, function(v) Config.AutoTeleHit = v end)
+addToggle("Đẩy cầu qua sân liên tục", true, function(v) Config.KeepOverNet = v end)
+addToggle("Giảm lag nhẹ (FPS)", false, function(v)
+    Config.LightMode = v
+    applyLightMode(v)
 end)
 
 local LogoBtn = make("TextButton", {
@@ -541,9 +453,9 @@ MinBtn.Activated:Connect(function()
 end)
 
 local function cleanup()
-    Config.AutoHit = false
-    Config.FixLag = false
-    setFixLag(false)
+    Config.AutoTeleHit = false
+    Config.LightMode = false
+    applyLightMode(false)
     for _, c in ipairs(conns) do
         pcall(function() c:Disconnect() end)
     end
@@ -553,4 +465,4 @@ end
 CloseBtn.Activated:Connect(cleanup)
 env.RR_Cleanup = cleanup
 
-print("[RacketRivals_Auto] v4 loaded")
+print("[RacketRivals_V6_Lite] loaded")
