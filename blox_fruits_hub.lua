@@ -9,7 +9,10 @@ local LP = Players.LocalPlayer
 local Cam = Workspace.CurrentCamera
 local Mouse = LP:GetMouse()
 
-local State = { Lag = false, NoAnim = false, NoSkin = false, ESP = false, Aim = false, Fly = false }
+local DEBUG = (getgenv and getgenv().CC_DEBUG) or false
+local AIM_MATCH = 30 -- studs: tham số Vector3/CFrame gửi lên server cách điểm chuột thật <= số này thì bị thay bằng vị trí mục tiêu
+
+local State = { Lag = false, NoAnim = false, NoSkin = false, ESP = false, Observe = false, Aim = false, Fly = false }
 local Target = nil -- Player được chỉ định
 local conns = {}
 
@@ -19,22 +22,24 @@ local function getRoot(p)
 	return c and c:FindFirstChild("HumanoidRootPart")
 end
 
+local function readData(p, name)
+	local ok, v = pcall(function() return p.Data[name].Value end)
+	if ok and v ~= nil and v ~= "" then return v end
+end
+
 local function getLevel(p)
-	local ok, v = pcall(function() return p.Data.Level.Value end)
-	return ok and v or "?"
+	return readData(p, "Level") or "?"
 end
 
 local function others()
 	local t = {}
-	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= LP then table.insert(t, p) end
+	for _, pl in ipairs(Players:GetPlayers()) do
+		if pl ~= LP then table.insert(t, pl) end
 	end
 	return t
 end
 
--- ========== Siêu fix lag ==========
--- Xoá hẳn hiệu ứng (không chỉ tắt), bỏ texture/mesh texture, hạ vật liệu,
--- xử lý theo lô 400 object/lần để không đơ game lúc chạy.
+-- ========== Siêu fix lag + xoá hiệu ứng chiêu ==========
 local function lightenObject(o)
 	if o:IsA("ParticleEmitter") or o:IsA("Trail") or o:IsA("Beam") or o:IsA("Smoke")
 		or o:IsA("Fire") or o:IsA("Sparkles") or o:IsA("Explosion")
@@ -55,6 +60,22 @@ local function lightenObject(o)
 		o.CastShadow = false
 		o.Reflectance = 0
 	end
+end
+
+-- Hiệu ứng chiêu = Part mới sinh ra SAU khi bật, không va chạm (CanCollide = false),
+-- không nằm trong nhân vật/quái/NPC/Tool/phụ kiện/map. Đây là heuristic: nếu xoá nhầm
+-- thứ cần thiết thì thêm tên folder vào EXCLUDE.
+local EXCLUDE = { Enemies = true, NPCs = true, Boats = true, SeaBeasts = true, Map = true }
+
+local function isProtected(o)
+	local a = o.Parent
+	while a and a ~= Workspace do
+		if a:IsA("Tool") or a:IsA("Accessory") or EXCLUDE[a.Name] or a:FindFirstChildOfClass("Humanoid") then
+			return true
+		end
+		a = a.Parent
+	end
+	return false
 end
 
 local lagGen = 0
@@ -83,15 +104,21 @@ local function setLag(on)
 		pcall(function() sethiddenproperty(terrain, "Decoration", false) end)
 	end
 
-	-- hiệu ứng skill mới sinh ra cũng bị xoá ngay
 	conns.lag = Workspace.DescendantAdded:Connect(function(o)
 		pcall(lightenObject, o)
+		if o:IsA("BasePart") then
+			task.defer(function() -- đợi 1 frame cho script chiêu set xong thuộc tính
+				if o.Parent and not o.CanCollide and not isProtected(o) then
+					pcall(o.Destroy, o)
+				end
+			end)
+		end
 	end)
 
 	task.spawn(function()
 		local n = 0
 		for _, o in ipairs(Workspace:GetDescendants()) do
-			if lagGen ~= myGen then return end -- bị tắt giữa chừng
+			if lagGen ~= myGen then return end
 			pcall(lightenObject, o)
 			n += 1
 			if n % 400 == 0 then task.wait() end
@@ -143,9 +170,22 @@ local function setNoAnim(on)
 	end
 end
 
--- ========== ESP (tên hiển thị + level + khoảng cách) ==========
+-- ========== ESP + Quan sát trang bị ==========
+-- Client chỉ thấy đồ người khác ĐANG CẦM (Tool nằm trong Character) và dữ liệu
+-- server replicate sang (Data.DevilFruit, Data.Race). Balo của người khác thì không đọc được.
 local espFolder = Instance.new("Folder")
 espFolder.Name = "CC_ESP"
+
+local function equipLine(p)
+	local parts = {}
+	local tool = p.Character and p.Character:FindFirstChildOfClass("Tool")
+	table.insert(parts, "Cầm: " .. (tool and tool.Name or "không"))
+	local fruit = readData(p, "DevilFruit")
+	if fruit then table.insert(parts, "Trái: " .. tostring(fruit)) end
+	local race = readData(p, "Race")
+	if race then table.insert(parts, "Tộc: " .. tostring(race)) end
+	return table.concat(parts, " | ")
+end
 
 local function updateESP()
 	local alive = {}
@@ -159,8 +199,7 @@ local function updateESP()
 				tag = Instance.new("BillboardGui")
 				tag.Name = "tag" .. p.UserId
 				tag.AlwaysOnTop = true
-				tag.Size = UDim2.new(0, 160, 0, 40)
-				tag.StudsOffset = Vector3.new(0, 3, 0)
+				tag.StudsOffset = Vector3.new(0, 3.5, 0)
 				local l = Instance.new("TextLabel", tag)
 				l.Name = "L"
 				l.Size = UDim2.new(1, 0, 1, 0)
@@ -172,18 +211,25 @@ local function updateESP()
 				tag.Parent = espFolder
 			end
 			tag.Adornee = root
+			tag.Size = UDim2.new(0, 220, 0, State.Observe and 62 or 40)
 			local dist = myRoot and math.floor((myRoot.Position - root.Position).Magnitude) or 0
-			tag.L.Text = string.format("%s\nLv.%s | %dm", p.DisplayName, tostring(getLevel(p)), dist)
+			local text = string.format("%s\nLv.%s | %dm", p.DisplayName, tostring(getLevel(p)), dist)
+			if State.Observe then text = text .. "\n" .. equipLine(p) end
+			tag.L.Text = text
 
 			local hl = espFolder:FindFirstChild("hl" .. p.UserId)
-			if not hl then
-				hl = Instance.new("Highlight")
-				hl.Name = "hl" .. p.UserId
-				hl.FillTransparency = 0.7
-				hl.FillColor = Color3.fromRGB(255, 60, 60)
-				hl.Parent = espFolder
+			if State.ESP then
+				if not hl then
+					hl = Instance.new("Highlight")
+					hl.Name = "hl" .. p.UserId
+					hl.FillTransparency = 0.7
+					hl.FillColor = Color3.fromRGB(255, 60, 60)
+					hl.Parent = espFolder
+				end
+				hl.Adornee = p.Character
+			elseif hl then
+				hl:Destroy()
 			end
-			hl.Adornee = p.Character
 		end
 	end
 	for _, o in ipairs(espFolder:GetChildren()) do
@@ -192,10 +238,10 @@ local function updateESP()
 	end
 end
 
-local function setESP(on)
+local function syncESP()
 	if conns.esp then conns.esp:Disconnect() conns.esp = nil end
 	espFolder:ClearAllChildren()
-	if on then
+	if State.ESP or State.Observe then
 		espFolder.Parent = CoreGui
 		local last = 0
 		conns.esp = RunService.RenderStepped:Connect(function()
@@ -208,10 +254,14 @@ local function setESP(on)
 end
 
 -- ========== Silent aim ==========
--- Camera KHÔNG bị xoay. Khi game đọc Mouse.Hit / Mouse.Target, nó nhận vị trí
--- của mục tiêu. Hoạt động với skill đọc vị trí từ Mouse; skill nào lấy hướng
--- theo cách khác (raycast riêng, hướng camera) thì có thể không dính.
-local silentPart = nil -- tính sẵn mỗi frame, hook chỉ trả về giá trị này
+-- Hai đường hook, camera KHÔNG bị xoay:
+--  1) __index: game đọc Mouse.Hit / Mouse.Target thì nhận vị trí mục tiêu.
+--  2) __namecall: khi game gọi FireServer/InvokeServer, tham số Vector3/CFrame nào
+--     gần điểm chuột thật (<= AIM_MATCH studs) sẽ được thay bằng vị trí mục tiêu.
+--     Cách này bắt được chiêu tính hướng ở client rồi gửi toạ độ lên server.
+-- Chiêu nào không dùng cả hai đường (hướng lấy từ camera/raycast riêng) thì vẫn có thể trượt.
+local silentPart = nil -- tính sẵn mỗi frame
+local realHitPos = nil -- điểm chuột thật, tính sẵn mỗi frame
 
 local function validPart(p)
 	local c = p and p.Character
@@ -220,10 +270,18 @@ local function validPart(p)
 	if hum and root and hum.Health > 0 then return root end
 end
 
+local function aimOrigin()
+	-- điện thoại: GetMouseLocation không đáng tin, dùng tâm màn hình
+	if UIS.TouchEnabled and not UIS.MouseEnabled then
+		return Cam.ViewportSize / 2
+	end
+	return UIS:GetMouseLocation()
+end
+
 local function pickSilentPart()
 	if Target then return validPart(Target) end -- đã chỉ định thì chỉ nhắm người đó
 	local best, bestD = nil, math.huge
-	local m = UIS:GetMouseLocation()
+	local m = aimOrigin()
 	for _, p in ipairs(others()) do
 		local root = validPart(p)
 		if root then
@@ -240,7 +298,8 @@ end
 local hookInstalled = false
 local function installHook()
 	if hookInstalled then return true end
-	if not (hookmetamethod and newcclosure and checkcaller) then return false end
+	if not (hookmetamethod and newcclosure and checkcaller and getnamecallmethod) then return false end
+
 	local oldIndex
 	oldIndex = hookmetamethod(game, "__index", newcclosure(function(self, key)
 		if State.Aim and silentPart and self == Mouse and not checkcaller() then
@@ -252,20 +311,56 @@ local function installHook()
 		end
 		return oldIndex(self, key)
 	end))
+
+	local oldNamecall
+	oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+		if State.Aim and silentPart and realHitPos and not checkcaller() then
+			local method = getnamecallmethod()
+			if method == "FireServer" or method == "InvokeServer" then
+				local n = select("#", ...)
+				local args = table.pack(...)
+				local changed = false
+				for i = 1, n do
+					local v = args[i]
+					local t = typeof(v)
+					if t == "Vector3" then
+						if (v - realHitPos).Magnitude <= AIM_MATCH then
+							args[i] = silentPart.Position
+							changed = true
+						end
+					elseif t == "CFrame" then
+						if (v.Position - realHitPos).Magnitude <= AIM_MATCH then
+							args[i] = v.Rotation + silentPart.Position
+							changed = true
+						end
+					end
+				end
+				if changed then
+					if DEBUG then
+						task.defer(print, "[CC aim] đã thay toạ độ trong", method, self:GetFullName())
+					end
+					return oldNamecall(self, table.unpack(args, 1, n))
+				end
+			end
+		end
+		return oldNamecall(self, ...)
+	end))
+
 	hookInstalled = true
 	return true
 end
 
 local function setAim(on)
 	if conns.aim then conns.aim:Disconnect() conns.aim = nil end
-	silentPart = nil
+	silentPart, realHitPos = nil, nil
 	if on then
 		if not installHook() then
-			warn("[Aimbot] executor không hỗ trợ hookmetamethod/newcclosure/checkcaller")
+			warn("[Aimbot] executor thiếu hookmetamethod/newcclosure/checkcaller/getnamecallmethod")
 			return false
 		end
 		conns.aim = RunService.RenderStepped:Connect(function()
 			silentPart = pickSilentPart()
+			realHitPos = Mouse.Hit.Position -- gọi từ luồng của mình nên hook trả giá trị thật
 		end)
 	end
 end
@@ -306,7 +401,7 @@ round.BackgroundColor3 = Color3.fromRGB(120, 60, 200)
 Instance.new("UICorner", round).CornerRadius = UDim.new(1, 0)
 
 local frame = Instance.new("Frame", gui)
-frame.Size = UDim2.new(0, 230, 0, 330)
+frame.Size = UDim2.new(0, 230, 0, 410)
 frame.Position = UDim2.new(0, 80, 0.4, 0)
 frame.BackgroundColor3 = Color3.fromRGB(25, 25, 35)
 frame.Visible = false
@@ -350,15 +445,18 @@ local function makeButton(text)
 	return b
 end
 
--- fn trả về false (hoặc lỗi) thì nút giữ nguyên trạng thái OFF
+-- State đổi trước khi gọi fn; fn trả false hoặc lỗi thì hoàn lại về trạng thái cũ
 local function makeToggle(label, key, fn)
 	local b = makeButton(label .. ": OFF")
 	b.MouseButton1Click:Connect(function()
 		local want = not State[key]
-		local ok, res = pcall(fn, want)
-		if not ok then warn("[" .. label .. "] lỗi: " .. tostring(res)) return end
-		if res == false then return end
 		State[key] = want
+		local ok, res = pcall(fn, want)
+		if not ok or res == false then
+			State[key] = not want
+			if not ok then warn("[" .. label .. "] lỗi: " .. tostring(res)) end
+			return
+		end
 		b.Text = label .. (want and ": ON" or ": OFF")
 		b.BackgroundColor3 = want and Color3.fromRGB(60, 160, 90) or Color3.fromRGB(55, 55, 75)
 	end)
@@ -367,7 +465,8 @@ end
 makeToggle("Siêu fix lag", "Lag", setLag)
 makeToggle("Xoá hoạt ảnh", "NoAnim", setNoAnim)
 makeToggle("Xoá skin", "NoSkin", setNoSkin)
-makeToggle("ESP", "ESP", setESP)
+makeToggle("ESP", "ESP", syncESP)
+makeToggle("Quan sát trang bị", "Observe", syncESP)
 makeToggle("Aimbot (silent)", "Aim", setAim)
 
 -- chọn người chơi: bấm để chuyển sang người kế tiếp
