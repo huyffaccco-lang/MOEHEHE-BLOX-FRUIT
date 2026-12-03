@@ -7,6 +7,7 @@ local CoreGui = game:GetService("CoreGui")
 
 local LP = Players.LocalPlayer
 local Cam = Workspace.CurrentCamera
+local Mouse = LP:GetMouse()
 
 local State = { Lag = false, NoAnim = false, NoSkin = false, ESP = false, Aim = false, Fly = false }
 local Target = nil -- Player được chỉ định
@@ -31,35 +32,75 @@ local function others()
 	return t
 end
 
--- ========== Fix lag / remove skin / remove anim ==========
+-- ========== Siêu fix lag ==========
+-- Xoá hẳn hiệu ứng (không chỉ tắt), bỏ texture/mesh texture, hạ vật liệu,
+-- xử lý theo lô 400 object/lần để không đơ game lúc chạy.
 local function lightenObject(o)
-	if o:IsA("ParticleEmitter") or o:IsA("Trail") or o:IsA("Smoke") or o:IsA("Fire") or o:IsA("Sparkles") then
-		o.Enabled = false
+	if o:IsA("ParticleEmitter") or o:IsA("Trail") or o:IsA("Beam") or o:IsA("Smoke")
+		or o:IsA("Fire") or o:IsA("Sparkles") or o:IsA("Explosion")
+		or o:IsA("PointLight") or o:IsA("SpotLight") or o:IsA("SurfaceLight")
+		or o:IsA("Decal") or o:IsA("Texture") or o:IsA("SurfaceAppearance")
+		or o:IsA("PostEffect") then
+		o:Destroy()
+	elseif o:IsA("MeshPart") then
+		o.TextureID = ""
+		o.RenderFidelity = Enum.RenderFidelity.Performance
+		o.Material = Enum.Material.SmoothPlastic
+		o.CastShadow = false
+		o.Reflectance = 0
+	elseif o:IsA("SpecialMesh") then
+		o.TextureId = ""
 	elseif o:IsA("BasePart") then
 		o.Material = Enum.Material.SmoothPlastic
 		o.CastShadow = false
-	elseif o:IsA("Decal") or o:IsA("Texture") then
-		o.Transparency = 1
+		o.Reflectance = 0
 	end
 end
 
-local lagConn
+local lagGen = 0
 local function setLag(on)
-	if on then
-		pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
-		Lighting.GlobalShadows = false
-		Lighting.FogEnd = 9e9
-		for _, e in ipairs(Lighting:GetChildren()) do
-			if e:IsA("PostEffect") or e:IsA("Atmosphere") or e:IsA("Sky") then e.Parent = nil end
+	lagGen += 1
+	local myGen = lagGen
+	if conns.lag then conns.lag:Disconnect() conns.lag = nil end
+	if not on then return end -- phần đã xoá không khôi phục được, rejoin để lấy lại
+
+	pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
+	pcall(function() sethiddenproperty(Lighting, "Technology", Enum.Technology.Compatibility) end)
+	Lighting.GlobalShadows = false
+	Lighting.FogEnd = 9e9
+	Lighting.Brightness = 2
+	for _, e in ipairs(Lighting:GetChildren()) do
+		if e:IsA("PostEffect") or e:IsA("Atmosphere") or e:IsA("Sky") or e:IsA("Clouds") then
+			e:Destroy()
 		end
-		for _, o in ipairs(Workspace:GetDescendants()) do pcall(lightenObject, o) end
-		lagConn = Workspace.DescendantAdded:Connect(function(o) pcall(lightenObject, o) end)
-	else
-		if lagConn then lagConn:Disconnect() lagConn = nil end
-		-- Hiệu ứng ánh sáng đã xoá sẽ không khôi phục; rejoin để lấy lại.
 	end
+
+	local terrain = Workspace:FindFirstChildOfClass("Terrain")
+	if terrain then
+		terrain.WaterWaveSize = 0
+		terrain.WaterWaveSpeed = 0
+		terrain.WaterReflectance = 0
+		pcall(function() sethiddenproperty(terrain, "Decoration", false) end)
+	end
+
+	-- hiệu ứng skill mới sinh ra cũng bị xoá ngay
+	conns.lag = Workspace.DescendantAdded:Connect(function(o)
+		pcall(lightenObject, o)
+	end)
+
+	task.spawn(function()
+		local n = 0
+		for _, o in ipairs(Workspace:GetDescendants()) do
+			if lagGen ~= myGen then return end -- bị tắt giữa chừng
+			pcall(lightenObject, o)
+			n += 1
+			if n % 400 == 0 then task.wait() end
+		end
+		collectgarbage()
+	end)
 end
 
+-- ========== Xoá skin ==========
 local function stripSkin(char)
 	for _, o in ipairs(char:GetChildren()) do
 		if o:IsA("Accessory") or o:IsA("Shirt") or o:IsA("Pants") or o:IsA("ShirtGraphic") or o:IsA("BodyColors") then
@@ -68,24 +109,25 @@ local function stripSkin(char)
 	end
 end
 
+local function hookSkin(p)
+	if p.Character then stripSkin(p.Character) end
+	conns["skin" .. p.UserId] = p.CharacterAdded:Connect(function(c)
+		task.wait(1)
+		stripSkin(c)
+	end)
+end
+
 local function setNoSkin(on)
+	for k, c in pairs(conns) do
+		if tostring(k):sub(1, 4) == "skin" then c:Disconnect() conns[k] = nil end
+	end
 	if on then
-		for _, p in ipairs(Players:GetPlayers()) do
-			if p.Character then stripSkin(p.Character) end
-			conns["skin" .. p.UserId] = p.CharacterAdded:Connect(function(c)
-				task.wait(1) stripSkin(c)
-			end)
-		end
-		conns.skinJoin = Players.PlayerAdded:Connect(function(p)
-			conns["skin" .. p.UserId] = p.CharacterAdded:Connect(function(c) task.wait(1) stripSkin(c) end)
-		end)
-	else
-		for k, c in pairs(conns) do
-			if tostring(k):sub(1, 4) == "skin" then c:Disconnect() conns[k] = nil end
-		end
+		for _, p in ipairs(Players:GetPlayers()) do hookSkin(p) end
+		conns.skinJoin = Players.PlayerAdded:Connect(hookSkin)
 	end
 end
 
+-- ========== Xoá hoạt ảnh ==========
 local function setNoAnim(on)
 	if conns.anim then conns.anim:Disconnect() conns.anim = nil end
 	if on then
@@ -105,10 +147,9 @@ end
 local espFolder = Instance.new("Folder")
 espFolder.Name = "CC_ESP"
 
-local function clearESP() espFolder:ClearAllChildren() end
-
 local function updateESP()
 	local alive = {}
+	local myRoot = getRoot(LP)
 	for _, p in ipairs(others()) do
 		local root = getRoot(p)
 		if root then
@@ -131,7 +172,6 @@ local function updateESP()
 				tag.Parent = espFolder
 			end
 			tag.Adornee = root
-			local myRoot = getRoot(LP)
 			local dist = myRoot and math.floor((myRoot.Position - root.Position).Magnitude) or 0
 			tag.L.Text = string.format("%s\nLv.%s | %dm", p.DisplayName, tostring(getLevel(p)), dist)
 
@@ -154,12 +194,12 @@ end
 
 local function setESP(on)
 	if conns.esp then conns.esp:Disconnect() conns.esp = nil end
-	clearESP()
+	espFolder:ClearAllChildren()
 	if on then
 		espFolder.Parent = CoreGui
 		local last = 0
 		conns.esp = RunService.RenderStepped:Connect(function()
-			if os.clock() - last >= 0.25 then -- throttle 4 lần/giây
+			if os.clock() - last >= 0.25 then -- 4 lần/giây
 				last = os.clock()
 				pcall(updateESP)
 			end
@@ -167,33 +207,65 @@ local function setESP(on)
 	end
 end
 
--- ========== Aimbot (khoá camera vào target hoặc người gần tâm màn hình nhất) ==========
-local function nearestToCenter()
+-- ========== Silent aim ==========
+-- Camera KHÔNG bị xoay. Khi game đọc Mouse.Hit / Mouse.Target, nó nhận vị trí
+-- của mục tiêu. Hoạt động với skill đọc vị trí từ Mouse; skill nào lấy hướng
+-- theo cách khác (raycast riêng, hướng camera) thì có thể không dính.
+local silentPart = nil -- tính sẵn mỗi frame, hook chỉ trả về giá trị này
+
+local function validPart(p)
+	local c = p and p.Character
+	local hum = c and c:FindFirstChildOfClass("Humanoid")
+	local root = c and c:FindFirstChild("HumanoidRootPart")
+	if hum and root and hum.Health > 0 then return root end
+end
+
+local function pickSilentPart()
+	if Target then return validPart(Target) end -- đã chỉ định thì chỉ nhắm người đó
 	local best, bestD = nil, math.huge
-	local center = Cam.ViewportSize / 2
+	local m = UIS:GetMouseLocation()
 	for _, p in ipairs(others()) do
-		local head = p.Character and p.Character:FindFirstChild("Head")
-		local hum = p.Character and p.Character:FindFirstChildOfClass("Humanoid")
-		if head and hum and hum.Health > 0 then
-			local sp, vis = Cam:WorldToViewportPoint(head.Position)
+		local root = validPart(p)
+		if root then
+			local sp, vis = Cam:WorldToViewportPoint(root.Position)
 			if vis then
-				local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
-				if d < bestD then best, bestD = p, d end
+				local d = (Vector2.new(sp.X, sp.Y) - m).Magnitude
+				if d < bestD then best, bestD = root, d end
 			end
 		end
 	end
 	return best
 end
 
+local hookInstalled = false
+local function installHook()
+	if hookInstalled then return true end
+	if not (hookmetamethod and newcclosure and checkcaller) then return false end
+	local oldIndex
+	oldIndex = hookmetamethod(game, "__index", newcclosure(function(self, key)
+		if State.Aim and silentPart and self == Mouse and not checkcaller() then
+			if key == "Hit" then
+				return CFrame.new(silentPart.Position)
+			elseif key == "Target" then
+				return silentPart
+			end
+		end
+		return oldIndex(self, key)
+	end))
+	hookInstalled = true
+	return true
+end
+
 local function setAim(on)
 	if conns.aim then conns.aim:Disconnect() conns.aim = nil end
+	silentPart = nil
 	if on then
+		if not installHook() then
+			warn("[Aimbot] executor không hỗ trợ hookmetamethod/newcclosure/checkcaller")
+			return false
+		end
 		conns.aim = RunService.RenderStepped:Connect(function()
-			local p = Target or nearestToCenter()
-			local head = p and p.Character and p.Character:FindFirstChild("Head")
-			if head then
-				Cam.CFrame = CFrame.new(Cam.CFrame.Position, head.Position)
-			end
+			silentPart = pickSilentPart()
 		end)
 	end
 end
@@ -202,13 +274,13 @@ end
 local function setFly(on)
 	if conns.fly then conns.fly:Disconnect() conns.fly = nil end
 	if on then
+		if not Target then return false end
 		conns.fly = RunService.Heartbeat:Connect(function(dt)
 			local myRoot, tRoot = getRoot(LP), getRoot(Target)
 			if not (myRoot and tRoot) then return end
 			local goal = tRoot.CFrame * CFrame.new(0, 0, 4)
-			-- 150 studs/giây, theo thời gian thực nên không phụ thuộc FPS
 			local delta = goal.Position - myRoot.Position
-			local step = math.min(delta.Magnitude, 150 * dt)
+			local step = math.min(delta.Magnitude, 150 * dt) -- 150 studs/giây
 			if delta.Magnitude > 0.1 then
 				myRoot.CFrame = CFrame.new(myRoot.Position + delta.Unit * step, tRoot.Position)
 			end
@@ -278,13 +350,17 @@ local function makeButton(text)
 	return b
 end
 
+-- fn trả về false (hoặc lỗi) thì nút giữ nguyên trạng thái OFF
 local function makeToggle(label, key, fn)
 	local b = makeButton(label .. ": OFF")
 	b.MouseButton1Click:Connect(function()
-		State[key] = not State[key]
-		b.Text = label .. (State[key] and ": ON" or ": OFF")
-		b.BackgroundColor3 = State[key] and Color3.fromRGB(60, 160, 90) or Color3.fromRGB(55, 55, 75)
-		pcall(fn, State[key])
+		local want = not State[key]
+		local ok, res = pcall(fn, want)
+		if not ok then warn("[" .. label .. "] lỗi: " .. tostring(res)) return end
+		if res == false then return end
+		State[key] = want
+		b.Text = label .. (want and ": ON" or ": OFF")
+		b.BackgroundColor3 = want and Color3.fromRGB(60, 160, 90) or Color3.fromRGB(55, 55, 75)
 	end)
 end
 
@@ -292,7 +368,7 @@ makeToggle("Siêu fix lag", "Lag", setLag)
 makeToggle("Xoá hoạt ảnh", "NoAnim", setNoAnim)
 makeToggle("Xoá skin", "NoSkin", setNoSkin)
 makeToggle("ESP", "ESP", setESP)
-makeToggle("Aimbot", "Aim", setAim)
+makeToggle("Aimbot (silent)", "Aim", setAim)
 
 -- chọn người chơi: bấm để chuyển sang người kế tiếp
 local pick = makeButton("Target: (không có)")
@@ -308,10 +384,4 @@ end)
 local clear = makeButton("Bỏ chọn target")
 clear.MouseButton1Click:Connect(function() Target = nil pick.Text = "Target: (không có)" end)
 
-makeToggle("Bay đến target", "Fly", function(on)
-	if on and not Target then
-		State.Fly = false
-		return
-	end
-	setFly(on)
-end)
+makeToggle("Bay đến target", "Fly", setFly)
